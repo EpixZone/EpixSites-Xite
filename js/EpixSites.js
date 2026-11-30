@@ -208,6 +208,11 @@
       }
     }
 
+    onCloseWebsocket() {
+      super.onCloseWebsocket();
+      if (window.RemovalPolicy) RemovalPolicy.resetAliases();
+    }
+
     onOpenWebsocket(e) {
       this.cmd("serverInfo", {}, (server_info) => {
         this.setServerInfo(server_info);

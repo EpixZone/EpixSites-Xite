@@ -121,37 +121,229 @@ test("a late response from an older configuration cannot override a newer checkp
   assert.equal(page.local_storage.removal_checkpoints[AUTHORITY + ":" + POLICY].sequence, 2);
 });
 
-test("verified aliases use canonical keys and refresh resolution before mutation", async () => {
+test("verified non-.epix aliases use canonical keys and refresh resolution before mutation", async () => {
   let address = TARGET, verified = true;
   const data = snapshot(), {client, calls} = setup(data, {resolveStatus(params, cb) {
     cb({host: params.host, address, verified, state: "resolved"});
   }});
   await client.configure(info(data));
-  assert.equal(client.check("example.epix").status, "verification_unavailable");
-  await client.prepare(["example.epix"]);
-  assert.equal(client.check("example.epix").status, "removed");
-  assert.equal(client.key("example.epix"), client.key(TARGET));
+  assert.equal(client.check("example.bit").status, "verification_unavailable");
+  await client.prepare(["example.bit"]);
+  assert.equal(client.check("example.bit").status, "removed");
+  assert.equal(client.key("example.bit"), client.key(TARGET));
   address = OTHER;
-  const allowed = await client.guard("example.epix");
+  const allowed = await client.guard("example.bit");
   assert.equal(allowed.status, "allowed");
   assert.equal(allowed.canonicalAddress, OTHER);
   verified = false;
-  assert.equal((await client.guard("example.epix")).status, "verification_unavailable");
+  assert.equal((await client.guard("example.bit")).status, "verification_unavailable");
   assert.ok(calls.every(call => ["fileGet", "wrapperSetLocalStorage", "resolveStatus"].includes(call.command)));
 });
 
-test("unverified, mismatched and unresolved aliases never become allowed", async () => {
+test("unverified, mismatched and unresolved non-.epix aliases never become allowed", async () => {
   const data = snapshot();
-  for (const result of [null, {host: "other.epix", address: OTHER, verified: true, state: "resolved"},
-    {host: "example.epix", address: OTHER, verified: false, state: "resolved"},
-    {host: "example.epix", address: "invalid", verified: true, state: "resolved"},
-    {host: "example.epix", address: OTHER, verified: true, state: "failed"},
-    {host: "example.epix", address: OTHER, verified: true, state: "resolving"},
-    {host: "example.epix", address: OTHER, verified: true}]) {
+  for (const result of [null, {host: "other.bit", address: OTHER, verified: true, state: "resolved"},
+    {host: "example.bit", address: OTHER, verified: false, state: "resolved"},
+    {host: "example.bit", address: "invalid", verified: true, state: "resolved"},
+    {host: "example.bit", address: OTHER, verified: true, state: "failed"},
+    {host: "example.bit", address: OTHER, verified: true, state: "resolving"},
+    {host: "example.bit", address: OTHER, verified: true}]) {
     const {client} = setup(data, {resolveStatus(params, cb) { cb(result); }});
     await client.configure(info(data));
-    assert.equal((await client.guard("example.epix")).status, "verification_unavailable");
+    assert.equal((await client.guard("example.bit")).status, "verification_unavailable");
   }
+});
+
+function idleStatus(host) {
+  return {state: "idle", host, trust: "anchored", verified: false, attempts: 0};
+}
+
+function domain(records) {
+  return {name: "deflix", tld: "epix", owner: OTHER, identities: [{address: OTHER, active: true}],
+    dns_records: records};
+}
+
+test("a cold listing uses the verified EPIXNET record without opening or downloading its target", async () => {
+  const data = snapshot();
+  let target = OTHER;
+  const {client, calls} = setup(data, {
+    resolveStatus({host}, cb) { cb(idleStatus(host)); },
+    xidResolveName(params, cb) {
+      cb(domain([{record_type: 16, value: TARGET}, {record_type: 65280, value: target}]));
+    }
+  });
+  await client.configure(info(data));
+  calls.length = 0;
+  await client.prepare(["DeFlix.epix", "deflix.epix"]);
+  const allowed = client.check("deflix.epix");
+  assert.equal(allowed.status, "allowed");
+  assert.equal(allowed.canonicalAddress, OTHER);
+  assert.deepEqual(calls, [
+    {command: "resolveStatus", params: {host: "deflix.epix"}},
+    {command: "xidResolveName", params: {name: "deflix", tld: "epix"}}
+  ]);
+
+  target = TARGET;
+  calls.length = 0;
+  const decision = await client.guard("deflix.epix");
+  assert.equal(decision.status, "removed");
+  assert.equal(decision.removedKey, client.check(TARGET).removedKey);
+  assert.equal(client.key("deflix.epix"), client.key(TARGET));
+  assert.deepEqual(calls.map(call => call.command), ["resolveStatus", "xidResolveName"]);
+});
+
+test("prepare returns milliseconds to the next selected name binding expiry", async () => {
+  let now = NOW;
+  const data = snapshot(), {client, calls} = setup(data, {
+    resolveStatus({host}, cb) { cb(idleStatus(host)); },
+    xidResolveName({name}, cb) { cb(name === "deflix" ? domain([{record_type: 65280, value: OTHER}]) : null); }
+  });
+  client.now = () => now;
+  await client.configure(info(data));
+  assert.equal(await client.prepare([]), 0);
+  assert.equal(await client.prepare([TARGET, OTHER]), 0);
+  assert.equal(await client.prepare(["deflix.epix"]), 60000);
+  assert.equal(await client.prepare(["missing.epix"]), 15000);
+  now += 2;
+  calls.length = 0;
+  assert.equal(await client.prepare(["deflix.epix", "missing.epix", OTHER]), 13000);
+  assert.equal(await client.prepare(["deflix.epix"]), 58000);
+  assert.deepEqual(calls, []);
+});
+
+test("a failed or mismatched chain lookup cannot supply a listing address", async () => {
+  const record = {record_type: 65280, value: OTHER};
+  const cases = [
+    ["resolver failure", {error: "name not found"}],
+    ["no snapshot", null],
+    ["another name", {...domain([record]), name: "different"}],
+    ["another TLD", {...domain([record]), tld: "other"}],
+    ["missing records", domain(null)],
+    ["no EPIXNET record", domain([{record_type: 16, value: OTHER}])],
+    ["string record type", domain([{record_type: "65280", value: OTHER}])],
+    ["bad address checksum", domain([{record_type: 65280, value: OTHER.slice(0, -1) + "q"}])],
+    ["legacy address", domain([{record_type: 65280, value: "17Ayo82FwgH2cL7HuFKNT8tdFfBSVLbPVR"}])],
+    ["malformed first EPIXNET record", domain([{record_type: 65280, value: ""}, record])]
+  ];
+  for (const [label, result] of cases) {
+    const data = snapshot(), {client, calls} = setup(data, {
+      resolveStatus({host}, cb) { cb(idleStatus(host)); },
+      xidResolveName(params, cb) { cb(result); }
+    });
+    await client.configure(info(data));
+    calls.length = 0;
+    const decision = await client.guard("deflix.epix");
+    assert.equal(decision.status, "verification_unavailable", label);
+    assert.equal(decision.error, "unresolved_address", label);
+    assert.deepEqual(calls.map(call => call.command), ["resolveStatus", "xidResolveName"], label);
+  }
+});
+
+test("an idle non-.epix name cannot use an EpixChain name record", async () => {
+  const data = snapshot(), {client, calls} = setup(data, {
+    resolveStatus({host}, cb) { cb(idleStatus(host)); }
+  });
+  await client.configure(info(data));
+  calls.length = 0;
+  assert.equal((await client.guard("deflix.bit")).error, "unresolved_address");
+  assert.deepEqual(calls.map(call => call.command), ["resolveStatus"]);
+});
+
+test("address-shaped .epix names use their checked literal addresses", async () => {
+  const data = snapshot(), {client, calls} = setup(data);
+  await client.configure(info(data));
+  calls.length = 0;
+  await client.prepare([OTHER + ".epix", TARGET + ".epix"]);
+  assert.equal(client.check(OTHER + ".epix").canonicalAddress, OTHER);
+  assert.equal((await client.guard(TARGET + ".epix")).status, "removed");
+  assert.equal(calls.some(call => call.command === "xidResolveName"), false);
+});
+
+test("dotted address typos cannot be resolved as names", async () => {
+  const data = snapshot(), {client, calls} = setup(data, {
+    resolveStatus({host}, cb) { cb({...idleStatus(host), state: "resolved", verified: true, address: OTHER}); }
+  });
+  await client.configure(info(data));
+  calls.length = 0;
+  for (const typo of [OTHER.slice(0, -1) + "q", "E" + OTHER.slice(1)]) {
+    assert.equal((await client.guard(typo + ".epix")).error, "unresolved_address");
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("an earlier resolved address cannot authorize a .epix name after node trust is lost", async () => {
+  const data = snapshot(), host = "deflix.epix";
+  const previous = {host, state: "resolved", verified: true, address: OTHER};
+  const unavailable = [null, previous, {...previous, trust: null}, {...previous, host: "other.epix", trust: "anchored"},
+    ...["establishing", "expired", "legacy"].map(trust => ({...previous, trust}))];
+  for (const unavailableStatus of unavailable) {
+    let status = {...previous, trust: "anchored"};
+    const {client, calls} = setup(data, {
+      resolveStatus(params, cb) { cb(status); },
+      xidResolveName(params, cb) { cb(domain([{record_type: 65280, value: OTHER}])); }
+    });
+    await client.configure(info(data));
+    assert.equal((await client.guard(host)).status, "allowed");
+    status = unavailableStatus;
+    calls.length = 0;
+    assert.equal((await client.guard(host)).error, "unresolved_address");
+    assert.equal(client.check(host).status, "verification_unavailable");
+    client.resetAliases();
+    await client.prepare([host]);
+    assert.equal(client.check(host).error, "unresolved_address");
+    assert.deepEqual(calls.map(call => call.command), ["resolveStatus", "resolveStatus"]);
+  }
+});
+
+test("concurrent browse and guard use the same current chain record even with a stale navigation address", async () => {
+  const data = snapshot(), host = "deflix.epix";
+  const replies = [];
+  const {client, calls} = setup(data, {
+    resolveStatus(params, cb) { cb({...idleStatus(host), state: "resolved", verified: true, address: OTHER}); },
+    xidResolveName(params, cb) { replies.push(cb); }
+  });
+  await client.configure(info(data));
+  const browsing = client.prepare([host]);
+  await new Promise(done => setImmediate(done));
+  assert.equal(replies.length, 1);
+  assert.equal(client.check(host).status, "verification_unavailable");
+  const guarding = client.guard(host);
+  await new Promise(done => setImmediate(done));
+  assert.equal(replies.length, 1);
+  replies[0](domain([{record_type: 65280, value: TARGET}]));
+  await browsing;
+  assert.equal((await guarding).status, "removed");
+  assert.equal(client.key(host), client.key(TARGET));
+
+  calls.length = 0;
+  await client.prepare([host]);
+  assert.deepEqual(calls, [], "browsing can reuse the page's verified binding");
+  const fresh = client.guard(host);
+  await new Promise(done => setImmediate(done));
+  assert.equal(replies.length, 2);
+  replies[1]({error: "no proof available"});
+  assert.equal((await fresh).error, "unresolved_address");
+  assert.equal(client.check(host).status, "verification_unavailable");
+});
+
+test("resetting the bridge discards an outstanding name lookup", async () => {
+  const replies = [], data = snapshot(), {client} = setup(data, {
+    resolveStatus({host}, cb) { cb(idleStatus(host)); },
+    xidResolveName(params, cb) { replies.push(cb); }
+  });
+  await client.configure(info(data));
+  const previous = client.guard("deflix.epix");
+  await new Promise(done => setImmediate(done));
+  assert.equal(replies.length, 1);
+  client.resetAliases();
+  const current = client.guard("deflix.epix");
+  await new Promise(done => setImmediate(done));
+  assert.equal(replies.length, 2);
+  replies[1](domain([{record_type: 65280, value: TARGET}]));
+  assert.equal((await current).status, "removed");
+  replies[0](domain([{record_type: 65280, value: OTHER}]));
+  assert.equal((await previous).status, "verification_unavailable");
+  assert.equal(client.check("deflix.epix").status, "removed");
 });
 
 test("reload retains known decisions and rejects a newer snapshot that silently drops a removal", async () => {
@@ -218,10 +410,10 @@ test("pasted addresses are checked as the xite they name, never as a different o
     assert.equal(client.check(typed).status, "removed", typed);
     assert.equal(client.key(typed), client.key(TARGET), typed);
   }
-  assert.equal(client.extract("Example.EPIX/"), "example.epix");
-  assert.equal(client.extract("http://127.0.0.1:42222/example.epix/?x"), "example.epix");
-  assert.equal(client.extract("example.epix/" + TARGET), TARGET, "a canonical address wins over a name");
-  const opened = await client.guard("example.epix/");
+  assert.equal(client.extract("Example.BIT/"), "example.bit");
+  assert.equal(client.extract("http://127.0.0.1:42222/example.bit/?x"), "example.bit");
+  assert.equal(client.extract("example.bit/" + TARGET), TARGET, "a canonical address wins over a name");
+  const opened = await client.guard("example.bit/");
   assert.equal(opened.status, "allowed");
   assert.equal(opened.canonicalAddress, OTHER);
   for (const junk of ["", "/", "?", "http://127.0.0.1:42222/", "epix1notanaddress/", null, "x".repeat(4000)]) {

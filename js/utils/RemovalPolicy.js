@@ -29,6 +29,14 @@
     for (var i = 0; i < segments.length; i++) {
       var address = Registry.normalizeAddress(segments[i]);
       if (address) return address;
+      // EpixNet reserves address-shaped .epix labels for literal addresses.
+      // Check the original spelling before hostName folds its case.
+      var literal = /^(epix1[023456789acdefghjklmnpqrstuvwxyz]{20,})\.epix$/i.exec(segments[i]);
+      if (literal) {
+        address = Registry.normalizeAddress(literal[1]);
+        if (address) return address;
+        continue;
+      }
       if (!name) name = hostName(segments[i]);
     }
     return name;
@@ -202,6 +210,29 @@
       return cached && cached.until > this.now() ? cached.address : null;
     }
 
+    resetAliases() {
+      this.aliases.clear();
+      this.aliasPending = new Map();
+    }
+
+    async lookupName(host, pending) {
+      var status = await this.request("resolveStatus", {host: host});
+      if (pending !== this.aliasPending || !status || status.host !== host || status.trust === "legacy") return null;
+      if (!host.endsWith(".epix")) {
+        return status.state === "resolved" && status.verified === true ? Registry.normalizeAddress(status.address) : null;
+      }
+      // The navigation status can predate a name transfer. Look up its current
+      // binding on a node that verifies validator finality for xidResolveName.
+      if (status.trust !== "anchored") return null;
+      var name = host.slice(0, -5);
+      var domain = await this.request("xidResolveName", {name: name, tld: "epix"});
+      if (!domain || domain.name !== name || domain.tld !== "epix" || !Array.isArray(domain.dns_records)) return null;
+      // Match EpixNet navigation: the first EPIXNET record is the xite pointer.
+      var record = domain.dns_records.find(item => item && item.record_type === 65280);
+      var address = Registry.normalizeAddress(record && record.value);
+      return address && address.startsWith("epix1") ? address : null;
+    }
+
     async resolve(address, force) {
       var host = extract(address);
       var canonical = Registry.normalizeAddress(host);
@@ -210,34 +241,34 @@
       var cached = this.aliases.get(host);
       if (!force && cached && cached.until > this.now()) return cached.address;
       if (this.aliasPending.has(host)) return this.aliasPending.get(host);
-      var promise = (async () => {
-        var resolved = null;
-        try {
-          // This reads an existing verified resolution, never downloads the
-          // target merely to find out whether it has been removed.
-          var result = await this.request("resolveStatus", {host: host});
-          if (result && result.state === "resolved" && result.verified === true && result.host === host) {
-            resolved = Registry.normalizeAddress(result.address);
-          }
-        } catch (error) { /* unresolved names stay unavailable */ }
+      var pending = this.aliasPending;
+      var promise = this.lookupName(host, pending).catch(() => null).then(resolved => {
+        if (pending !== this.aliasPending) return null;
         this.aliases.set(host, {address: resolved, until: this.now() + (resolved ? 60 : 15)});
-        this.aliasPending.delete(host);
+        pending.delete(host);
         return resolved;
-      })();
-      this.aliasPending.set(host, promise);
+      });
+      pending.set(host, promise);
       return promise;
     }
 
     async prepare(addresses) {
       await this.ready();
-      if (!Array.isArray(addresses)) return;
+      if (!Array.isArray(addresses)) return 0;
       var queue = Array.from(new Set(addresses.map(extract).filter(function(value) {
         return !!value && !Registry.normalizeAddress(value);
       }))).slice(0, 64);
+      if (!queue.length) return 0;
       var next = 0;
       await Promise.all([0, 1, 2, 3].map(async () => {
         while (next < queue.length) await this.resolve(queue[next++], false);
       }));
+      var now = this.now();
+      var expiry = Math.min(...queue.map(host => {
+        var cached = this.aliases.get(host);
+        return cached ? cached.until : now + 15;
+      }));
+      return 1000 * Math.max(1, expiry - now);
     }
 
     key(address) {

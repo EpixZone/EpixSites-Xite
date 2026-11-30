@@ -138,6 +138,51 @@ test('unavailable verification hides projections and never becomes a removal all
   assert.equal(h.calls.some(call => call.command === 'ecdsaVerify'), false);
 });
 
+test('a quiet directory retries a name without querying its listings again', async () => {
+  const h = harness(), name = 'deflix.epix', page = h.context.Page;
+  let rows = [row(B, 1, {title: 'Known'}), row(name, 2, {title: 'DeFlix'})];
+  let anchored = false, timer = null, queries = 0;
+  page.cmd = (command, sql, cb) => {
+    assert.equal(command, 'dbQuery');
+    queries++;
+    cb(sql.includes('FROM site LEFT JOIN') ? rows : []);
+  };
+  h.policy.prepare = async addresses => {
+    if (!addresses.includes(name)) return 0;
+    if (anchored) h.decisions.delete(name);
+    else h.decisions.set(name, {status: 'verification_unavailable', error: 'unresolved_address'});
+    return anchored ? 60000 : 15000;
+  };
+  h.context.setTimeout = (callback, delay) => {
+    assert.equal(timer, null, 'only one name retry may be scheduled');
+    timer = {callback, delay};
+    return timer;
+  };
+  h.context.clearTimeout = id => { if (id === timer) timer = null; };
+  const titles = () => Array.from(h.lists.rows, r => r.title);
+  h.lists.update();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(titles(), ['Known']);
+  assert.equal(queries, 5);
+  assert.equal(timer.delay, 15000);
+
+  anchored = true;
+  const retry = timer.callback;
+  timer = null;
+  retry();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(titles(), ['Known', 'DeFlix']);
+  assert.equal(queries, 5);
+  assert.equal(timer.delay, 60000);
+
+  rows = [rows[0]];
+  h.lists.update();
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(titles(), ['Known']);
+  assert.equal(timer, null);
+  assert.equal(queries, 10);
+});
+
 test('verification retry preserves its event handler across renders and updates after refresh', async () => {
   const h = harness();
   const lists = new h.context.SiteLists();
@@ -295,6 +340,21 @@ test('real policy adapter verifies snapshot before catalogue projection and pres
   assert.equal(h.lists.rows.length, 0);
   assert.equal(h.lists.removals.length, 1);
   assert.equal(h.lists.policy_unavailable, true);
+});
+
+test('closing the page websocket clears verified name bindings', () => {
+  const {context, policy} = harness();
+  const calls = [];
+  context.maquette = {h: context.h};
+  context.EpixFrame = class {
+    constructor() { this.createProjector = () => {}; }
+    onCloseWebsocket() { calls.push('closed'); }
+  };
+  policy.resetAliases = () => calls.push('reset');
+  const script = 'js/EpixSites.js';
+  vm.runInContext(fs.readFileSync(path.join(root, script), 'utf8'), context, {filename: script});
+  context.Page.onCloseWebsocket();
+  assert.deepEqual(calls, ['closed', 'reset']);
 });
 
 test('startup waits for wrapper preferences before accepting the checkpoint without deadlocking', async () => {

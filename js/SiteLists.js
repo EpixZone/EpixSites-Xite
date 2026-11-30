@@ -73,6 +73,7 @@
     // All ordering, filtering, and state logic happens client-side over these
     // rows, so search and browse stay consistent with the trust states.
     update() {
+      clearTimeout(this.aliasTimer);
       var generation = this.update_generation = (this.update_generation || 0) + 1;
       var results = {};
       var pending = 5;
@@ -84,10 +85,15 @@
         // signature here, before the deterministic pass consumes the result.
         Claim.verifyAll(results.claims || [], () => {
           var apply = () => { if (generation === this.update_generation) this.applyResults(results); };
-          if (!window.RemovalPolicy) return apply();
-          RemovalPolicy.ready().then(() => RemovalPolicy.prepare((Array.isArray(results.sites) ? results.sites : []).map(function(row) {
-            return row.address;
-          }))).then(apply, apply);
+          if (!window.RemovalPolicy || generation !== this.update_generation) return apply();
+          var addresses = (Array.isArray(results.sites) ? results.sites : []).map(row => row.address);
+          var refreshNames = () => RemovalPolicy.prepare(addresses).then(delay => {
+            if (generation !== this.update_generation) return;
+            apply();
+            // The directory can stay open without receiving another file event.
+            if (delay) this.aliasTimer = setTimeout(refreshNames, delay);
+          }, apply);
+          refreshNames();
         });
       };
 

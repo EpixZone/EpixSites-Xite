@@ -95,9 +95,10 @@ hashed removal key, a bounded reason, and status. Ordinary reports, Adult/Mature
 personal filtering, and owner withdrawal do not become removal decisions.
 
 The app checks addresses rather than listing IDs, so another listing ID does not
-bypass a known removal. Names are accepted only after the node has a verified
-canonical resolution; otherwise use a canonical Xite address. An accepted name
-is saved as its canonical address.
+bypass a known removal. For an unfamiliar `.epix` name, the directory asks the
+node to verify its xite address on EpixChain without downloading the listed
+xite. The listing appears once that address passes the removal check. An
+accepted name is saved as its canonical address.
 
 The legacy SQL feed descriptor is disabled: it could emit raw addresses and
 metadata without the browser's verified policy check. Do not restore an
