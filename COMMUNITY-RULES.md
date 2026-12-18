@@ -19,9 +19,7 @@ In the Flagged view, removed listings show only a removal key, a reason and
 the decision source. Listings with open reports keep their evidence. Listings
 from blocked contributors stay hidden there too.
 
-Private reports, including rights complaints, go to TechSonix at
-https://techsonix.com/epixnet/community/#report and do not need an xID.
-
-Release prerequisite: the operator must monitor that channel and document
-moderator coverage. These changes do not create that operational service or
-establish legal compliance by themselves.
+Epix Sites is run by its community. Reports and votes from xID holders set a
+listing's status, anyone can block a contributor on their own device, and
+removals go through the signed removal registry described in
+[docs/removals.md](docs/removals.md).
