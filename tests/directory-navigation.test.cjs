@@ -87,7 +87,7 @@ test('the footer dismisses itself even with stale missing files and a pending re
   page.updateSyncState(file);
   assert.ok(banner());
   const [[idle, delay]] = timers;
-  assert.ok(delay < 2000);
+  assert.ok(delay >= 3500 && delay <= 5000, 'span a pause between batches, then stop waiting');
   page.updateSyncState({tasks: 0, bad_files: 1, peers: 20});
   assert.ok(timers.has(idle), 'repeated status cannot keep the banner alive');
   timers.delete(idle);

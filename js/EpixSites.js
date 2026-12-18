@@ -277,9 +277,11 @@
       // Keep isolated updates to an already populated directory quiet.
       if (!this.site_lists.num_total || tasks > 1 || this.sync_files > 1) this.sync_visible = true;
       this.sync_peers = site_info.peers_serving || site_info.peers || 0;
-      // Allow time for a queued fetch to connect, but always arm an idle
-      // timer, even if the node never sends a final tasks-zero event.
+      // Connecting takes longer than the pause between batches. Missing
+      // files can span several batches or persist after the last one.
+      // Always arm a timer in case there's no final tasks-zero event.
       var waiting = tasks > 0 || (userFile && event[0] === "file_added");
+      var idleDelay = waiting ? 10000 : missing ? 5000 : 1200;
       clearTimeout(this.sync_hide_timer);
       this.sync_hide_timer = setTimeout(() => {
         this.sync_hide_timer = null;
@@ -287,7 +289,7 @@
         // The last file notice can precede its database rows.
         if (this.on_local_storage.resolved) this.site_lists.scheduleUpdate();
         this.projector.scheduleRender();
-      }, waiting ? 10000 : 1200);
+      }, idleDelay);
     }
 
     setSiteInfo(site_info) {
