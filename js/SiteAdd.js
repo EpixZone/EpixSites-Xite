@@ -12,7 +12,6 @@
     constructor() {
       this.form = new Form();
       this.site_db = {};
-      this.submitting = false;
       this.handleRadioClick = this.handleRadioClick.bind(this);
       this.handleSubmit = this.handleSubmit.bind(this);
       this.updateDb = this.updateDb.bind(this);
@@ -26,6 +25,7 @@
       var name = e.currentTarget.attributes["data-name"].value;
       this.form.data[name] = e.currentTarget.attributes["data-value"].value;
       this.form.invalid[name] = false;
+      this.form.error = null;
       Page.projector.scheduleRender();
       return false;
     }
@@ -42,22 +42,18 @@
     }
 
     handleSubmit() {
-      if (this.submitting) return false;
+      if (this.form.submitting) return false;
+      if (!this.form.retryPublish && !this.form.validate()) return false;
       if (!Page.site_info.cert_user_id) {
         Page.user.certSelect(() => {
-          this.handleSubmit();
+          if (Page.site_lists.state === "siteadd") this.handleSubmit();
         });
         return false;
       }
-
-      if (!this.form.validate()) {
+      if (this.form.retryPublish) {
+        this.form.save();
         return false;
       }
-
-      this.form.data["address"] = this.parseAddress(this.form.data["address"]);
-
-      this.submitting = true;
-      Page.projector.scheduleRender();
 
       // A new site is a fresh signed record keyed by its site id, so a later
       // edit or delete supersedes it. The node union-merges it into sites.json
@@ -75,24 +71,16 @@
         "language": this.form.data["language"],
         "title": this.form.data["title"],
         "description": this.form.data["description"],
-        "address": this.form.data["address"],
+        "address": this.parseAddress(this.form.data["address"]),
         "rating": this.form.data["rating"],
         "tags": this.normalizeTags(this.form.data["tags"])
       };
-      Page.user.editRecord("sites", "site_" + site_id, fields, false, (res) => {
-        if (res === "ok") {
-          this.close();
-          Page.head.active = "new";
-          Page.setUrl("?Category:" + fields.category);
-          setTimeout(() => {
-            this.submitting = false;
-            this.form.reset();
-            Page.site_lists.update();
-          }, 1000);
-        } else {
-          this.submitting = false;
-          Page.projector.scheduleRender();
-        }
+      this.form.save(done => Page.user.editRecord("sites", "site_" + site_id, fields, false, done), () => {
+        this.form.reset();
+        this.close();
+        Page.setUrl("?Home");
+        Page.cmd("wrapperNotification", ["done", _("Xite submitted."), 3000]);
+        setTimeout(() => Page.site_lists.update(), 1000);
       });
       return false;
     }
@@ -144,8 +132,12 @@
     }
 
     close() {
+      if (this.form.submitting) return false;
+      this.form.rulesRequest = null;
+      if (this.form.retryPublish) this.form.reset();
       Page.site_lists.state = null;
       Page.projector.scheduleRender();
+      return false;
     }
 
     renderRadio(name, values, extra_class) {
@@ -192,9 +184,11 @@
           this.form.h("label.title", {for: "tags"}, _("Tags")),
           this.form.h("input.text", {type: "text", name: "tags", placeholder: _("optional, up to 5, comma separated"), required: false, validate: this.shouldBeTags})
         ),
+        this.form.renderError(),
         h("div.form-siteadd-actions", [
           h("a.cancel.link", {href: "#Cancel", onclick: this.close}, _("Cancel")),
-          h("a.button.button-submit", {href: "#Submit", onclick: this.handleSubmit, classes: {loading: this.submitting}}, _("Submit listing"))
+          h("a.button.button-submit", {href: "#Submit", onclick: this.handleSubmit, classes: {loading: this.form.submitting}},
+            this.form.retryPublish ? _("Retry publishing") : _("Submit listing"))
         ])
       ]);
     }

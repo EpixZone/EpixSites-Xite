@@ -15,19 +15,24 @@
       this.render = this.render.bind(this);
     }
 
-    show() {
+    show(trigger) {
       if (window.visible_menu) window.visible_menu.hide();
+      this.trigger = trigger;
       this.visible = true;
       window.visible_menu = this;
-      this.schedulePosition();
       window.addEventListener("scroll", this.position, true);
       window.addEventListener("resize", this.position);
     }
 
-    hide() {
+    hide(restoreFocus) {
       this.visible = false;
+      window.visible_menu = null;
       window.removeEventListener("scroll", this.position, true);
       window.removeEventListener("resize", this.position);
+      if (restoreFocus && this.trigger) this.trigger.focus({preventScroll: true});
+      this.trigger = null;
+      this.node = null;
+      Page.projector.scheduleRender();
     }
 
     // The card menus sit inside a CSS multi-column masonry, and a multicol
@@ -38,9 +43,8 @@
     position() {
       var node = this.node;
       if (!node || !this.visible) return;
-      var anchor = node.parentNode;
-      if (!anchor || !anchor.getBoundingClientRect) return;
-      var rect = anchor.getBoundingClientRect();
+      if (!this.trigger || !this.trigger.isConnected) return this.hide();
+      var rect = this.trigger.getBoundingClientRect();
       var width = node.offsetWidth;
       var height = node.offsetHeight;
       var margin = 8;
@@ -63,19 +67,13 @@
       node.style.top = Math.round(top) + "px";
     }
 
-    // The node is measured after the render that shows it, so its own size is
-    // known before it is placed.
-    schedulePosition() {
-      window.requestAnimationFrame(this.position);
-    }
-
-    toggle() {
+    toggle(trigger) {
       if (this.visible) {
-        this.hide();
+        this.hide(true);
       } else {
-        this.show();
+        this.show(trigger);
+        Page.projector.scheduleRender();
       }
-      Page.projector.scheduleRender();
     }
 
     addItem(title, cb, selected) {
@@ -85,35 +83,19 @@
 
     storeNode(node) {
       this.node = node;
-      if (this.visible) {
-        node.className = node.className.replace("visible", "");
-        this.schedulePosition();
-        setTimeout(function() {
-          node.className += " visible";
-        }, 20);
-      }
+      this.position();
+      var first = node.querySelector("button, a[href]");
+      if (first) first.focus({preventScroll: true});
     }
 
     handleClick(e) {
-      var keep_menu = true;
-      for (var i = 0; i < this.items.length; i++) {
-        var item = this.items[i];
-        var title = item[0];
-        var cb = item[1];
-        if (title === e.target.textContent || e.target["data-title"] === title) {
-          keep_menu = cb(item);
-          break;
-        }
-      }
-      if (keep_menu !== true) {
-        this.hide();
-      }
+      var item = this.items[e.currentTarget.getAttribute("data-item")];
+      if (item[1](item) !== true) this.hide(true);
       return false;
     }
 
     renderItem(item, i) {
       var title = item[0];
-      var cb = item[1];
       var selected = item[2];
       if (typeof selected === "function") {
         selected = selected();
@@ -122,29 +104,16 @@
         // Keyed: two unkeyed same-selector siblings make maquette throw when
         // the item set changes on an already-created menu.
         return h("div.menu-item-separator", {key: "sep-" + i});
-      } else {
-        var href, onclick, key;
-        if (typeof cb === "string") {
-          href = cb;
-          onclick = true;
-        } else {
-          href = "#" + title;
-          onclick = this.handleClick;
-        }
-        if (typeof title === "function") {
-          title = title();
-          key = "#";
-        } else {
-          key = title;
-        }
-        return h("a.menu-item", {href: href, onclick: onclick, "data-title": title, key: key, classes: {"selected": selected, "noaction": (cb === null)}}, title);
       }
+      if (typeof title === "function") return h("div.menu-item.noaction", {key: "choices"}, title());
+      return h("button.menu-item", {type: "button", onclick: this.handleClick, "data-item": String(i),
+        key: title, classes: {selected: selected}}, title);
     }
 
     render(class_name) {
       if (class_name === undefined) class_name = "";
-      if (this.visible || this.node) {
-        return h("div.menu" + class_name, {classes: {"visible": this.visible}, afterCreate: this.storeNode}, this.items.map(this.renderItem));
+      if (this.visible) {
+        return h("div.menu.visible" + class_name, {afterCreate: this.storeNode}, this.items.map(this.renderItem));
       }
     }
   }
@@ -152,26 +121,18 @@
   Object.assign(Menu.prototype, LogMixin);
   window.Menu = Menu;
 
-  // Hide menu on outside click
-  document.body.addEventListener("mouseup", function(e) {
-    if (!window.visible_menu || !window.visible_menu.node) {
-      return false;
-    }
-    var isChildOf = function(child, parent) {
-      var node = child.parentNode;
-      while (node != null) {
-        if (node === parent) {
-          return true;
-        } else {
-          node = node.parentNode;
-        }
-      }
-      return false;
-    };
-    if (!isChildOf(e.target, window.visible_menu.node.parentNode) && !isChildOf(e.target, window.visible_menu.node)) {
-      window.visible_menu.hide();
-      Page.projector.scheduleRender();
-    }
+  // Clicking or tabbing away should leave focus at the new destination.
+  function dismissOutside(e) {
+    var menu = window.visible_menu;
+    if (!menu || !menu.node || menu.node.contains(e.target) || menu.trigger.contains(e.target)) return;
+    menu.hide();
+  }
+  document.addEventListener("pointerdown", dismissOutside);
+  document.addEventListener("focusin", dismissOutside);
+  document.addEventListener("keydown", function(e) {
+    if (!window.visible_menu || e.key !== "Escape") return;
+    e.preventDefault();
+    window.visible_menu.hide(true);
   });
 
 })();

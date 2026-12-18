@@ -62,11 +62,8 @@ function harness() {
     'js/SiteAdd.js', 'js/SiteLists.js', 'js/ClaimForm.js', 'js/User.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, {filename: file});
   });
-  const lists = context.Page.site_lists = Object.create(context.SiteLists.prototype);
-  Object.assign(lists, {
-    filter_lang: {}, hide_adult: true, site_lists_db: {}, rows: [], trust: {}, claims: {}, removals: [],
-    search_text: '', search_list: new ItemList(context.Site), flagged_list: new ItemList(context.Site)
-  });
+  const lists = context.Page.site_lists = new context.SiteLists();
+  lists.site_add.render = () => null;
   function apply(rows, reports = []) {
     lists.applyResults({sites: rows, claims: [], ratings: [], reports, stars: []});
   }
@@ -184,12 +181,84 @@ test('a quiet directory retries a name without querying its listings again', asy
   assert.equal(queries, 10);
 });
 
-test('verification retry preserves its event handler across renders and updates after refresh', async () => {
+test('a burst of file events during a read leaves one follow-up for later listings', async () => {
+  const {context, lists} = harness();
+  const timers = [];
+  context.setTimeout = fn => timers.push(fn);
+  let deliver, reads = 0;
+  context.Page.cmd = (command, sql, cb) => {
+    if (sql.includes('FROM site LEFT JOIN')) { reads++; deliver = cb; }
+    else cb([]);
+  };
+  lists.update();
+  for (let i = 0; i < 20; i++) lists.onSiteInfo({event: ['file_done', 'data/users/a/sites.json']});
+  assert.equal(reads, 1);
+  deliver([row()]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(lists.rows.length, 1);
+  assert.equal(timers.length, 1);
+  assert.equal(lists.isLoading(), true);
+  timers.shift()();
+  deliver([row(), row(B, 2)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(lists.rows.length, 2);
+  assert.equal(lists.isLoading(), false);
+});
+
+test('a failed database read preserves the last complete results and retries', async () => {
+  const {context, lists, apply} = harness();
+  apply([row()]);
+  let retry, rebuilding = true;
+  context.setTimeout = fn => { retry = fn; return 1; };
+  context.Page.cmd = (command, sql, cb) => {
+    if (rebuilding && sql.includes('FROM site_report')) return cb({error: 'xite has no current database'});
+    cb(sql.includes('FROM site LEFT JOIN') ? [row(B, 2)] : []);
+  };
+  lists.update();
+  assert.equal(lists.rows[0].address, A);
+  assert.equal(lists.isLoading(), true);
+  rebuilding = false;
+  retry();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(lists.rows[0].address, B);
+  assert.equal(lists.isLoading(), false);
+});
+
+function assertLoading(lists) {
+  const tree = lists.render();
+  assert.equal(tree.args[0]['aria-busy'], 'true');
+  const text = JSON.stringify(tree);
+  assert.match(text, /site-card\.skeleton/);
+  assert.doesNotMatch(text, /removal-unavailable|Retry verification|could not be verified|empty-state/);
+}
+
+test('a failed check offers retry instead of an empty directory or zero results', () => {
   const h = harness();
-  const lists = new h.context.SiteLists();
-  lists.site_add.render = () => null;
-  lists.renderSkeleton = () => null;
-  const button = tree => tree.args[2].args[1][1];
+  const lists = h.lists;
+  h.policy.state = 'verification_unavailable';
+  lists.applyResults({sites: [row()]});
+  for (const tab of ['popular', 'new', 'flagged']) {
+    h.context.Page.head.active = tab;
+    const text = JSON.stringify(lists.render());
+    assert.match(text, /Retry verification/);
+    assert.doesNotMatch(text, /skeleton|empty-state|No flagged listings|SECRET TITLE/);
+  }
+  h.context.Page.head.active = 'popular';
+  lists.setSearch('example');
+  const search = JSON.stringify(lists.render());
+  assert.match(search, /Retry verification/);
+  assert.doesNotMatch(search, /search-summary|Nothing found/);
+});
+
+test('verification retry preserves its handler and shows loading until results arrive', async () => {
+  const h = harness();
+  const lists = h.lists;
+  h.policy.state = 'verification_unavailable';
+  h.policy.entries = [{status: 'removed', removedKey: key(A), reasonCode: 'malware'}];
+  lists.applyResults({sites: [row()]});
+  assert.match(JSON.stringify(lists.render()), /Removed Xite/);
+  const button = tree => tree.args[1].args[1][1];
   const first = button(lists.render());
   const second = button(lists.render());
   assert.equal(first.args[0].onclick, second.args[0].onclick);
@@ -199,9 +268,14 @@ test('verification retry preserves its event handler across renders and updates 
   h.policy.refresh = () => new Promise(done => { resolve = done; });
   assert.equal(first.args[0].onclick(), false);
   assert.equal(updated, 0);
+  assertLoading(lists);
   resolve();
   await Promise.resolve();
   assert.equal(updated, 1);
+  assertLoading(lists);
+  h.policy.state = 'allowed';
+  lists.applyResults({sites: []});
+  assert.doesNotMatch(JSON.stringify(lists.render()), /skeleton|Retry verification/);
 });
 
 test('active removal and unknown policy gate opens, claims and edits', () => {
@@ -343,8 +417,8 @@ test('real policy adapter verifies snapshot before catalogue projection and pres
   assert.equal(h.lists.policy_unavailable, true);
 });
 
-test('closing the page websocket clears verified name bindings', () => {
-  const {context, policy} = harness();
+test('closing the page websocket clears verified names and releases interrupted reads', () => {
+  const {context, policy, lists} = harness();
   const calls = [];
   context.maquette = {h: context.h};
   context.EpixFrame = class {
@@ -354,7 +428,12 @@ test('closing the page websocket clears verified name bindings', () => {
   policy.resetAliases = () => calls.push('reset');
   const script = 'js/EpixSites.js';
   vm.runInContext(fs.readFileSync(path.join(root, script), 'utf8'), context, {filename: script});
+  context.Page.site_lists = lists;
+  context.Page.cmd = () => {};
+  lists.update();
+  assert.equal(lists.updating, true);
   context.Page.onCloseWebsocket();
+  assert.equal(lists.updating, false);
   assert.deepEqual(calls, ['closed', 'reset']);
 });
 
@@ -367,7 +446,7 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   const policyId = 'epix-xite-removal-v1';
   const snapshot = Registry.buildSnapshot({policyId, authority: C, sequence: 1,
     issuedAt: now - 60, expiresAt: now + 3600, records: []});
-  let deliverStorage;
+  let deliverStorage, deliverSnapshot, confirmSave;
   let snapshotReads = 0;
   c.EpixFrame = class {
     constructor() { this.init(); }
@@ -375,13 +454,12 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
     cmd(command, params, cb) {
       if (command === 'wrapperGetLocalStorage') deliverStorage = cb;
       else if (command === 'dbQuery') cb([]);
-      else if (command === 'fileGet') { snapshotReads++; cb(JSON.stringify(snapshot)); }
-      else if (command === 'wrapperSetLocalStorage') cb('ok');
+      else if (command === 'fileGet') { snapshotReads++; deliverSnapshot = cb; }
+      else if (command === 'wrapperSetLocalStorage') confirmSave = cb;
       else throw new Error('Unexpected startup request: ' + command);
     }
   };
   c.maquette = {h: c.h, createProjector: () => ({replace() {}, scheduleRender() {}})};
-  c.Head = class { constructor() { this.active = 'popular'; this.search_text = ''; } render() {} };
   c.$ = () => ({});
   c.base = {href: 'http://localhost/'};
   c.Text.parseQuery = () => ({url: ''});
@@ -389,21 +467,41 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   c.requestAnimationFrame = cb => cb();
   c.document.body = {classList: {add() {}, remove() {}}};
   c.RemovalPolicy = new Client(() => c.Page, {now: () => now, timeout: 1000});
-  ['js/utils/Deferred.js', 'js/SiteList.js', 'js/EpixSites.js'].forEach(file => {
+  ['js/utils/Deferred.js', 'js/Head.js', 'js/SiteList.js', 'js/EpixSites.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), c, {filename: file});
   });
+  const lists = c.Page.site_lists;
+  lists.site_add.render = () => null;
+  assertLoading(lists);
+  assert.match(JSON.stringify(c.Page.head.render()), /Loading listings/);
+  const partial = {content: {}, event: ['peers_added', 2]};
+  c.Page.setSiteInfo(partial);
+  assert.equal(c.Page.on_site_info.resolved, false);
   c.Page.setSiteInfo({address: C, auth_address: B, content: {address: C, settings: {
-    languages: [], categories: [], removals: {policyId, snapshot: 'removals.json', checkpoint: snapshot.checkpoint}
+    languages: [], categories: [[1, 'Files']], removals: {policyId, snapshot: 'removals.json', checkpoint: snapshot.checkpoint}
   }}});
+  c.Page.setSiteInfo(partial);
   assert.equal(typeof deliverStorage, 'function');
   assert.equal(snapshotReads, 0, 'do not read policy before rollback cache becomes available');
+  assertLoading(lists);
   deliverStorage({filter_lang: {}, custom_preference: 42});
+  await new Promise(resolve => setImmediate(resolve));
+  assertLoading(lists);
+  deliverSnapshot(JSON.stringify(snapshot));
+  await new Promise(resolve => setImmediate(resolve));
+  assertLoading(lists);
+  confirmSave('ok');
   await c.RemovalPolicy.ready();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(snapshotReads, 1);
   assert.equal(c.RemovalPolicy.check(A).status, 'allowed');
   assert.equal(c.Page.site_lists.loaded, true);
   assert.equal(c.Page.site_lists.policy_unavailable, false);
+  assert.equal(lists.site_lists.length, 1);
+  assert.equal(c.Page.head.renderSyncBanner(), null);
+  const loaded = JSON.stringify(lists.render());
+  assert.match(loaded, /The directory is empty/);
+  assert.doesNotMatch(loaded, /skeleton|Retry verification/);
   assert.equal(c.Page.local_storage.custom_preference, 42);
 });
 
@@ -425,15 +523,42 @@ test('a listing that cannot be checked is hidden without the directory-wide bann
   assert.equal(h.lists.policy_unavailable, false);
 });
 
-test('retry without a configuration asks for a fresh site info', () => {
+test('retry without a configuration requests site info and recovers from a failed request', async () => {
   const h = harness();
   const lists = new h.context.SiteLists();
-  h.policy.config = null;
+  const page = h.context.Page;
+  h.context.RemovalPolicy = new PolicyClient(() => page);
+  lists.applyResults({sites: []});
+  const requests = [];
+  page.cmd = (command, params, cb) => {
+    assert.equal(command, 'siteInfo');
+    requests.push(cb);
+  };
   let info = null;
-  h.context.Page.setSiteInfo = value => { info = value; };
+  page.setSiteInfo = value => { info = value; };
   assert.equal(lists.handlePolicyRetry(), false);
-  assert.equal(h.calls.at(-1).command, 'siteInfo');
-  assert.equal(info, 'ok');
+  assertLoading(lists);
+  requests.shift()({error: 'offline'});
+  await Promise.resolve();
+  assert.match(JSON.stringify(lists.render()), /Retry verification/);
+  assert.equal(lists.handlePolicyRetry(), false);
+  requests.shift()(null);
+  await Promise.resolve();
+  assert.match(JSON.stringify(lists.render()), /Retry verification/);
+  assert.equal(lists.handlePolicyRetry(), false);
+  requests.shift()(page.site_info);
+  await Promise.resolve();
+  assert.equal(info, page.site_info);
+});
+
+test('retry reloads the wrapper if the policy script is missing', () => {
+  const h = harness();
+  const lists = new h.context.SiteLists();
+  delete h.context.RemovalPolicy;
+  lists.applyResults({sites: [row()]});
+  assert.match(JSON.stringify(lists.render()), /Retry verification/);
+  assert.equal(lists.handlePolicyRetry(), false);
+  assert.equal(h.calls.at(-1).command, 'wrapperReload');
 });
 
 test('the New tab lists only what was published in the last 30 days', () => {
