@@ -47,7 +47,8 @@ function harness() {
       site_info: {address: C, cert_user_id: 'me.epix@xid.epix', content: {settings: {editors: [], trust: {}}}},
       projector: {scheduleRender: noop}, on_loaded: {resolve: noop},
       on_site_info: {then: noop}, on_local_storage: {then: noop},
-      local_storage: {}, categories: [[1, 'Files']], head: {active: 'flagged'},
+      // A contributor who already accepted the current community rules.
+      local_storage: {community_rules_version: '2026-09-16'}, categories: [[1, 'Files']], head: {active: 'flagged'},
       cmd(command, params, cb) { calls.push({command, params}); if (cb) cb(command === 'recordSign' ? params[0] : 'ok'); },
       user: {my_ratings: {}, starred: {}, my_reports: {}, my_vouches: {}, my_claims: {}, getUserDirectory: () => 'me.epix'},
       returnFalse: () => false

@@ -181,7 +181,25 @@
 
     // A listing is browsable when it is not delisted, not withdrawn by its
     // owner, and passes safe mode.
+    isBlocked(row) {
+      var blocked = (Page.local_storage && Page.local_storage.blocked_contributors) || [];
+      return blocked.indexOf(row.directory) !== -1 ||
+        (row.claimed_by && blocked.indexOf(row.claimed_by) !== -1);
+    }
+
+    setBlocked(directory, blocked) {
+      if (!Page.local_storage) return;
+      var list = Page.local_storage.blocked_contributors || [];
+      list = list.filter(function(value) { return value !== directory; });
+      if (blocked) list.push(directory);
+      Page.local_storage.blocked_contributors = list;
+      Page.saveLocalStorage();
+      this.distribute();
+      Page.projector.scheduleRender();
+    }
+
     isBrowsable(row) {
+      if (this.isBlocked(row)) return false;
       var info = this.trust[row.uri];
       if (SiteRemoval.check(row.address).status !== "allowed") return false;
       if (info && info.state === "delisted") return false;
@@ -239,6 +257,7 @@
       }
 
       // Warned entries retain their evidence. Removals use separate, bounded records.
+      // Listings from contributors blocked on this device stay hidden.
       var flagged = [];
       for (i = 0; i < this.rows.length; i++) {
         row = this.rows[i];
@@ -246,7 +265,7 @@
         // Owner withdrawal removes a listing from browse and search, but a
         // reported one stays auditable here: hiding a xite must never be a
         // way to shed the reports against it.
-        if (info && info.state === "warned" && SiteRemoval.check(row.address).status === "allowed") {
+        if (!this.isBlocked(row) && info && info.state === "warned" && SiteRemoval.check(row.address).status === "allowed") {
           flagged.push(row);
         }
       }
@@ -355,6 +374,9 @@
     handleFiltersClick() {
       this.menu_filters.items = [];
       this.menu_filters.items.push([this.renderFilterLanguage, null]);
+      ((Page.local_storage && Page.local_storage.blocked_contributors) || []).forEach((directory) => {
+        this.menu_filters.addItem(_("Unblock {who}", {who: directory}), () => this.setBlocked(directory, false));
+      });
       if (this.menu_filters.visible) {
         this.menu_filters.hide();
       } else {
@@ -432,7 +454,7 @@
           this.flagged_count
             ? _n(this.flagged_count, "{n} listing is reported or delisted.", "{n} listings are reported or delisted.") + " "
             : "",
-          _("Removed entries show only a removal key, reason, and decision source. Reported entries retain their evidence.")
+          _("Removed entries show only a removal key, reason, and decision source. Reported entries retain their evidence. Blocked contributors stay hidden.")
         ]),
         this.removals.length ? h("div.removal-list", this.removals.map(SiteRemoval.render)) : null,
         this.flagged_list.items.length

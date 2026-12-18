@@ -10,7 +10,7 @@ Search and discover xites on [EpixNet](https://epixnet.io). A decentralized dire
 - Listing states: Unverified, Verified, Mislabeled, Reported, Delisted, driven by weighted community votes and reports
 - Reports with narrow reason codes (malware, abuse or exploitation of a person, scam, dead, spam) plus vouches as counter-reports; only the first three can warn or delist
 - Reasons describe harm, never legal status: what is unlawful in one country is lawful in another, so a global vote never turns on a statute. Locally unlawful content is a node operator's own filtering concern
-- Safe mode (on by default) hides adult-rated listings
+- Adult-content filter (on by default) hides adult-rated listings; community ratings do not certify safety or content rights
 - Flagged audit tab: warned listings retain their evidence; removed entries show only a removal key, bounded reason, and decision source
 - Every card names its submitter ("Submitted by name.epix"): listings are public, signed records tied to a paid xId
 - Stars weighted by identity: only chain-registered name.epix identities carry vote weight
