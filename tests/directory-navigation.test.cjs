@@ -47,9 +47,9 @@ function directory(route, timers = {}) {
 }
 
 test('the footer spans gaps in user downloads and triggers one last read', () => {
-  const timers = new Set();
+  const timers = new Map();
   const page = directory('Home', {
-    setTimeout(fn) { timers.add(fn); return fn; },
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
     clearTimeout(fn) { timers.delete(fn); }
   });
   let reads = 0;
@@ -66,8 +66,12 @@ test('the footer spans gaps in user downloads and triggers one last read', () =>
   assert.equal(timers.size, 1, 'a stalled task cannot leave the footer up indefinitely');
   page.updateSyncState({tasks: 0});
   assert.ok(banner());
+  page.site_lists.num_total = 2;
+  page.updateSyncState({event: ['file_added', 'data/users/reader.epix/data.json'], tasks: 0, bad_files: 0});
   assert.equal(timers.size, 1);
-  for (const finish of timers) finish();
+  const [[finish, idleDelay]] = timers;
+  assert.ok(idleDelay < 2000, 'a trailing file announcement must not restart the connection wait');
+  finish();
   assert.equal(reads, 1);
   assert.equal(banner(), null);
 });
@@ -99,6 +103,7 @@ test('the footer dismisses itself even with stale missing files and a pending re
   page.updateSyncState({tasks: 0, bad_files: 0});
   assert.equal(banner(), null);
 });
+
 test('recovered xID trust or fewer deferred xites refresh the directory without a file event', () => {
   const page = directory('Home');
   let reads = 0;

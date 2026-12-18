@@ -280,7 +280,10 @@
       // Connecting takes longer than the pause between batches. Missing
       // files can span several batches or persist after the last one.
       // Always arm a timer in case there's no final tasks-zero event.
-      var waiting = tasks > 0 || (userFile && event[0] === "file_added");
+      // A late file_added can arrive after all the listings with no
+      // matching file_done. Only allow extra dial time at the start.
+      var connecting = userFile && event[0] === "file_added" && !this.sync_files && !this.site_lists.num_total;
+      var waiting = tasks > 0 || connecting;
       var idleDelay = waiting ? 10000 : missing ? 5000 : 1200;
       clearTimeout(this.sync_hide_timer);
       this.sync_hide_timer = setTimeout(() => {
