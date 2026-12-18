@@ -7,7 +7,7 @@
       this.sites = this.item_list.items;
       this.item_list.sync(this.row.sites);
       this.limit = 10;
-      this.nolimit = false;
+      this.category_limit = 100;
       this.handleMoreClick = this.handleMoreClick.bind(this);
     }
 
@@ -20,35 +20,34 @@
     }
 
     handleMoreClick() {
-      this.limit += 20;
-      this.nolimit = true;
+      if (Page.site_lists.filter_category === this.row.id) this.category_limit += 20;
+      else this.limit += 20;
       return false;
     }
 
+    visibleCount() {
+      var selected = Page.site_lists.filter_category === this.row.id;
+      return Math.min(this.sites.length, selected ? this.category_limit : this.limit);
+    }
+
     render(i) {
-      var limit;
-      if (Page.site_lists.filter_category === this.row.id) {
-        limit = 100;
-      } else {
-        limit = this.limit;
-      }
-      var clear;
-      if (this.sites.length === 0) {
-        clear = false;
-      } else {
-        clear = (i % Page.site_lists.cols === 1);
-      }
-      return h("div.sitelist", {key: this.row.id, classes: {empty: this.sites.length === 0, hidden: this.isHidden(), selected: Page.site_lists.filter_category === this.row.id, nolimit: this.nolimit, clear: clear}}, [
-        h("a.categoryname", {href: "?Category:" + this.row.id + ":" + Text.toUrl(this.row.title), onclick: Page.handleLinkClick}, [
+      var selected = Page.site_lists.filter_category === this.row.id;
+      var limit = this.visibleCount();
+      var total = this.sites.length;
+      var count = total > limit ? _("{shown} of {total}", {shown: limit, total: total}) : String(total);
+      var url = Page.head.active === "new" ? "?New&category=" + this.row.id
+        : "?Category:" + this.row.id + ":" + Text.toUrl(this.row.title);
+      return h("div.sitelist", {key: this.row.id, classes: {selected: selected, clear: i % Page.site_lists.cols === 1}}, [
+        h("a.categoryname", {href: url, onclick: Page.handleLinkClick}, [
           _(this.row.title),
-          h("span.categorycount", " " + this.sites.length)
+          h("span.categorycount", " " + count)
         ]),
         h("div.sites", [
           this.sites.slice(0, limit).map(function(item) {
             return item.render();
           }),
-          this.sites.length > limit
-            ? h("a.more", {href: "?Category:" + this.row.id + ":" + Text.toUrl(this.row.title), onclick: this.handleMoreClick, enterAnimation: Animation.slideDown, exitAnimation: Animation.slideUp}, _("Show more…"))
+          total > limit
+            ? h("button.more", {type: "button", onclick: this.handleMoreClick}, _("Show more…"))
             : null
         ])
       ]);

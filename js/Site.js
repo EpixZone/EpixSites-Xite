@@ -135,7 +135,7 @@
       return false;
     }
 
-    handleActionsClick() {
+    handleActionsClick(e) {
       var decision = SiteRemoval.check(this.row.address);
       if (decision.status !== "allowed") { SiteRemoval.notify(decision); return false; }
       var uri = this.getUri();
@@ -209,7 +209,7 @@
           this.handleClaimClick();
         });
       }
-      this.menu_actions.toggle();
+      this.menu_actions.toggle(e.currentTarget);
       return false;
     }
 
@@ -423,16 +423,21 @@
                 Text.formatUsername(this.row.directory)),
           h("span.site-foot-right", [
             this.row.peers ? h("span.site-peers", {title: _n(this.row.peers, "{n} peer seeding", "{n} peers seeding")}, [h("span.dot-live"), " " + this.row.peers]) : null,
-            h("span.rate-group", {title: _("Rate the content: General / Mature / Adult")}, RATING_LABELS.map((rl) => {
-              return h("a.rate", {key: rl[0], href: "#Rate", "data-label": rl[0], onclick: this.handleRateClick,
+            h("span.rate-group", {role: "group", "aria-label": _("Content rating")}, RATING_LABELS.map((rl) => {
+              var label = _("Rate as {rating}", {rating: Trust.labelName(rl[0])});
+              return h("button.rate.tip", {key: rl[0], type: "button", "data-label": rl[0], onclick: this.handleRateClick,
+                "aria-pressed": String(my_rating === rl[0]), "aria-label": label, "data-tip": label,
                 classes: {active: my_rating === rl[0], mine_declared: this.isMine() && this.row.rating === rl[0]}}, rl[1]);
             })),
-            h("a.star", {href: "#Star", onclick: this.handleStarClick, classes: {active: starred}}, [
+            h("button.star", {type: "button", onclick: this.handleStarClick, classes: {active: starred},
+              "aria-label": _("Star"), "aria-pressed": String(!!starred)}, [
               h("span.icon-star"),
               star_count ? h("span.num", " " + star_count) : null
             ]),
             h("span.actions-wrap", [
-              h("a.actions", {href: "#Actions", onmousedown: this.handleActionsClick, onclick: Page.returnFalse, title: _("Report, vouch, or edit")}, "⋯"),
+              h("button.actions", {type: "button", onclick: this.handleActionsClick,
+                "aria-expanded": String(this.menu_actions.visible), "aria-label": _("Report, vouch, or edit"),
+                title: _("Report, vouch, or edit")}, "⋯"),
               this.menu_actions.render(".actions-menu")
             ])
           ])

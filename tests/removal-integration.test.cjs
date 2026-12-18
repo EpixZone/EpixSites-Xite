@@ -474,7 +474,7 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   lists.site_add.render = () => null;
   assertLoading(lists);
   assert.match(JSON.stringify(c.Page.head.render()), /Loading listings/);
-  const partial = {address: C, content: {}, event: ['peers_added', 2]};
+  const partial = {content: {}, event: ['peers_added', 2]};
   c.Page.setSiteInfo(partial);
   assert.equal(c.Page.on_site_info.resolved, false);
   c.Page.setSiteInfo({address: C, auth_address: B, content: {address: C, settings: {

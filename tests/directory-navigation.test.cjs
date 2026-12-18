@@ -18,7 +18,7 @@ function directory(route, timers = {}) {
     },
     maquette: {h, createProjector: () => ({replace: noop, scheduleRender: noop})},
     base: {href: 'http://localhost/?' + route}, $: noop,
-    document: {body: {classList: {add: noop, remove: noop}}},
+    document: {querySelector: noop, body: {classList: {add: noop, remove: noop}}},
     setInterval: noop, setTimeout: fn => fn(), requestAnimationFrame: fn => fn(), scroll: noop,
     ...timers,
     User: class { setAuthAddress() {} }, Menu: class {}, LogMixin: {}, Animation: {},
@@ -63,7 +63,7 @@ test('the footer spans gaps in user downloads and triggers one last read', () =>
   assert.match(JSON.stringify(banner()), /1 file · 3 peers/);
   assert.doesNotMatch(JSON.stringify(banner()), /reader.epix/);
   page.updateSyncState({tasks: 1});
-  assert.equal(timers.size, 0);
+  assert.equal(timers.size, 1, 'a stalled task cannot leave the footer up indefinitely');
   page.updateSyncState({tasks: 0});
   assert.ok(banner());
   assert.equal(timers.size, 1);
@@ -72,6 +72,33 @@ test('the footer spans gaps in user downloads and triggers one last read', () =>
   assert.equal(banner(), null);
 });
 
+test('the footer dismisses itself even with stale missing files and a pending refresh', () => {
+  const timers = new Map();
+  const page = directory('Home', {
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+    clearTimeout(fn) { timers.delete(fn); }
+  });
+  const lists = page.site_lists;
+  lists.num_total = 2;
+  const banner = () => page.head.renderSyncBanner();
+  const file = {event: ['file_done', 'data/users/reader.epix/sites.json'], tasks: 0, bad_files: 1};
+  page.updateSyncState(file);
+  assert.equal(banner(), null, 'one background file stays quiet');
+  page.updateSyncState(file);
+  assert.ok(banner());
+  const [[idle, delay]] = timers;
+  assert.ok(delay < 2000);
+  page.updateSyncState({tasks: 0, bad_files: 1, peers: 20});
+  assert.ok(timers.has(idle), 'repeated status cannot keep the banner alive');
+  timers.delete(idle);
+  idle();
+  assert.ok(lists.update_timer, 'one final read is queued');
+  assert.equal(banner(), null);
+  lists.updating = true;
+  assert.equal(banner(), null);
+  page.updateSyncState({tasks: 0, bad_files: 0});
+  assert.equal(banner(), null);
+});
 test('recovered xID trust or fewer deferred xites refresh the directory without a file event', () => {
   const page = directory('Home');
   let reads = 0;
@@ -112,6 +139,55 @@ test('Popular still clears the category after navigating back from Home', () => 
   assert.equal(page.site_lists.filter_category, 12);
   page.setUrl('?Home');
   assert.equal(page.site_lists.filter_category, null);
+});
+
+test('search covers all dates and clearing it restores the tab and category', () => {
+  for (const [route, tab, category] of [
+    ['Home', 'popular', null], ['New', 'new', null], ['New&category=12', 'new', 12],
+    ['Category:12:Games', 'popular', 12], ['Flagged', 'flagged', null]
+  ]) {
+    const page = directory(route);
+    const lists = page.site_lists;
+    page.head.setSearch('Bo');
+    page.head.setSearch('Books');
+    assert.equal(page.head.active, 'search');
+    assert.equal(lists.filter_category, null);
+    assert.equal(lists.search_list.items.length, 1);
+    assert.equal(lists.search_list.items[0].row.title, 'Books');
+    page.head.handleSearchClear();
+    assert.equal(page.head.active, tab);
+    assert.equal(lists.filter_category, category);
+    assert.equal(lists.search_text, '');
+    assert.equal(lists.site_lists_db[1].sites.length, tab === 'new' ? 0 : 1);
+  }
+});
+
+test('Back restores the original search context and direct search URLs clear to Popular', () => {
+  const page = directory('Search:Books');
+  page.head.handleSearchClear();
+  assert.equal(page.head.active, 'popular');
+  page.setUrl('?New');
+  page.head.setSearch('Chess');
+  const state = {...page.history_state};
+  page.setUrl('?Flagged');
+  page.head.setSearch('Books');
+  page.onRequest('wrapperPopState', {params: {state}});
+  page.head.handleSearchKeydown({keyCode: 27});
+  assert.equal(page.head.active, 'new');
+});
+
+test('the content filter waits for the saved preference on startup', () => {
+  const page = directory('Home');
+  const button = () => page.head.render().children.find(n => n.vnodeSelector === 'div.head-inner')
+    .children.find(n => n.vnodeSelector === 'button.adult-filter.tip').properties;
+  page.on_local_storage.resolved = false;
+  assert.equal(button().disabled, true);
+  page.head.handleAdultClick();
+  assert.equal(page.site_lists.hide_adult, false);
+  page.on_local_storage.resolved = true;
+  assert.equal(button().disabled, false);
+  page.head.handleAdultClick();
+  assert.equal(page.site_lists.hide_adult, true);
 });
 
 test('publishing returns to Popular without changing language or adult filters', () => {

@@ -14,6 +14,7 @@
       this.hidden = false;
       this.checking = false;
       this.error = null;
+      this.retryPublish = null;
       this.copied = null;
       this.data = {
         signature: "",
@@ -75,6 +76,7 @@
     }
 
     handleCancel() {
+      if (this.checking) return false;
       this.hidden = true;
       Page.projector.scheduleRender();
       return false;
@@ -102,8 +104,8 @@
 
     fields() {
       return {
-        "title": this.data.title,
-        "description": this.data.description,
+        "title": this.data.title.trim(),
+        "description": this.data.description.trim(),
         "category": this.data.category === "" ? undefined : parseInt(this.data.category),
         "language": this.data.language,
         "tags": this.data.tags,
@@ -117,7 +119,13 @@
       if (decision.status !== "allowed") { this.error = SiteRemoval.message(decision); Page.projector.scheduleRender(); return false; }
       if (this.checking) return false;
       if (!Page.site_info.cert_user_id) {
-        Page.user.certSelect(() => { this.handleSubmit(); });
+        Page.user.certSelect(() => { if (!this.hidden) this.handleSubmit(); });
+        return false;
+      }
+      if (this.retryPublish) {
+        this.checking = true;
+        Page.projector.scheduleRender();
+        this.retryPublish();
         return false;
       }
       // Already the verified owner: this is a plain edit, no new signature.
@@ -155,30 +163,34 @@
     }
 
     write(signature) {
+      if (Form.waitingForRules(this, () => this.write(signature))) return;
       this.checking = true;
+      this.error = null;
       Page.projector.scheduleRender();
-      Page.user.claim(this.address, signature, this.fields(), (res) => {
-        this.checking = false;
-        if (res === "ok") {
-          this.hidden = true;
-          Page.cmd("wrapperNotification", ["done", _("Xite key control verified. You can now manage this listing.")]);
-          Page.site_lists.update();
-        } else {
-          this.error = _("Could not save the claim. Your data may still be syncing, try again in a moment.");
-        }
-        Page.projector.scheduleRender();
-      });
+      Page.user.claim(this.address, signature, this.fields(), res => this.finishWrite(res, false));
+    }
+
+    finishWrite(res, release) {
+      this.checking = false;
+      this.retryPublish = res && res.retryPublish;
+      if (res === "ok") {
+        this.hidden = true;
+        if (!release) Page.cmd("wrapperNotification", ["done", _("Xite key control verified. You can now manage this listing.")]);
+        Page.site_lists.update();
+      } else {
+        this.error = Form.saveError(res);
+      }
+      Page.projector.scheduleRender();
     }
 
     handleRelease() {
-      Page.cmd("wrapperConfirm", [_("Release your claim on this xite? The listing stays, but goes back to the submitter's description."), _("Release")], () => {
-        Page.user.releaseClaim(this.address, (res) => {
-          if (res === "ok") {
-            this.hidden = true;
-            Page.site_lists.update();
-          }
-          Page.projector.scheduleRender();
-        });
+      if (this.checking || this.retryPublish) return false;
+      Page.cmd("wrapperConfirm", [_("Release your claim on this xite? The listing stays, but goes back to the submitter's description."), _("Release")], (answer) => {
+        if (answer !== 1 && answer !== true) return;
+        this.checking = true;
+        this.error = null;
+        Page.projector.scheduleRender();
+        Page.user.releaseClaim(this.address, res => this.finishWrite(res, true));
       });
       return false;
     }
@@ -197,7 +209,7 @@
       if (!dir) {
         return h("div.claim-proof", h("div.field-note", _("Connect your xId first: the challenge is bound to the identity that will manage this listing.")));
       }
-      return h("div.claim-proof", [
+      return h("div.claim-proof", {inert: this.checking || !!this.retryPublish}, [
         h("div.claim-step", [
           h("span.claim-step-num", "1"),
           h("div.claim-step-body", [
@@ -241,8 +253,7 @@
           ]),
           h("div.claim-target", [h("span.claim-target-label", _("Xite")), h("code", this.address)]),
           mine ? null : this.renderProof(),
-          this.error ? h("div.claim-error", this.error) : null,
-          h("div.claim-fields", [
+          h("div.claim-fields", {inert: this.checking || !!this.retryPublish}, [
             h("div.formfield", [
               h("label.title", _("Title")),
               h("input.text", {type: "text", name: "title", value: this.data.title, oninput: this.handleInput})
@@ -283,11 +294,12 @@
                 : _("Withdrawal covers this xite's address, so a listing anyone submits later is hidden as well. Nothing is deleted, and you can undo this at any time."))
             ])
           ]),
+          this.error ? h("div.form-error", {role: "alert"}, this.error) : null,
           h("div.claim-actions", [
             h("a.cancel.link", {href: "#Cancel", onclick: this.handleCancel}, _("Cancel")),
-            mine ? h("a.button.button-submit.button-outline", {href: "#Release", onclick: this.handleRelease}, _("Release claim")) : null,
+            mine && !this.retryPublish ? h("a.button.button-submit.button-outline", {href: "#Release", onclick: this.handleRelease}, _("Release claim")) : null,
             h("a.button.button-submit", {href: "#Claim", onclick: this.handleSubmit, classes: {loading: this.checking}},
-              mine ? _("Save") : _("Verify and claim"))
+              this.retryPublish ? _("Retry publishing") : mine ? _("Save") : _("Verify and claim"))
           ])
         ])
       ]);

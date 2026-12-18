@@ -78,8 +78,11 @@
   background: var(--surface); border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+.searchbox-clear, .adult-filter {
+  font: inherit; background: transparent; padding: 0; border: 0;
+}
 .searchbox-clear {
-  position: absolute; inset-inline-end: 6px; width: 26px; height: 26px;
+  position: absolute; inset-inline-end: 4px; width: 32px; height: 32px;
   display: flex; align-items: center; justify-content: center;
   font-size: 16px; color: var(--muted); border-radius: 50%;
 }
@@ -87,10 +90,11 @@
 
 .adult-filter {
   flex: none; display: flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px; border-radius: 8px;
-  color: var(--border-strong); transition: color 0.15s, background 0.15s;
+  width: 38px; height: 38px; border-radius: 8px;
+  color: var(--muted); transition: color 0.15s, background 0.15s;
 }
-.adult-filter:hover { color: var(--muted); background: var(--surface2); }
+.adult-filter:disabled { opacity: 0.45; }
+.adult-filter:enabled:hover { color: var(--text); background: var(--surface2); }
 /* Only the unusual state says anything: adult listings are showing. */
 .adult-filter.showing { color: var(--accent); }
 .adult-filter.showing:hover { color: var(--accent); }
@@ -108,12 +112,11 @@
 }
 .tab:hover { background: var(--surface2); color: var(--text); }
 .tab.active { background: var(--accent-soft); color: var(--accent); }
-.tab-audit { margin-inline-start: auto; font-weight: 500; color: var(--border-strong); }
-.tab-audit:hover { color: var(--muted); }
-.tab-audit.active { background: var(--surface2); color: var(--muted); }
+.tab-audit { margin-inline-start: auto; font-weight: 500; }
 
 @media (max-width: 719px) {
   .head-inner { flex-wrap: wrap; padding-right: 80px; }
   .searchbox { order: 3; flex-basis: 100%; max-width: none; }
   .adult-filter { margin-inline-start: auto; }
+  .adult-filter.tip::after { max-width: min(260px, 100vw - 108px); }
 }

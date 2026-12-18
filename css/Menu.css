@@ -5,22 +5,20 @@
    menus off. */
 .menu {
   position: fixed; top: 0; left: 0; z-index: 60;
-  min-width: 220px; padding: 6px;
+  width: max-content; min-width: min(220px, 100vw - 16px); max-width: calc(100vw - 16px); padding: 6px;
   max-height: calc(100vh - 16px); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-  opacity: 0; transform: translateY(-4px); pointer-events: none;
-  transition: opacity 0.15s ease-out, transform 0.15s ease-out;
 }
-.menu.visible { opacity: 1; transform: translateY(0); pointer-events: auto; }
 
 .menu-item {
   display: block; padding: 8px 12px; border-radius: 6px;
-  font-size: 13px; color: var(--text); white-space: nowrap;
+  width: 100%; background: none; border: 0; text-align: start;
+  font: inherit; font-size: 13px; color: var(--text); overflow-wrap: anywhere;
 }
-.menu-item:hover { background: var(--surface2); }
+button.menu-item:hover { background: var(--surface2); }
 .menu-item.selected { color: var(--accent); font-weight: 600; }
-.menu-item.noaction { color: var(--muted); cursor: default; white-space: normal; }
+.menu-item.noaction { color: var(--muted); padding: 0; }
 .menu-item-separator { height: 1px; background: var(--border); margin: 6px 4px; }
 
 .actions-menu { font-weight: 500; }
@@ -29,12 +27,16 @@
 .menu.filter { width: 360px; }
 .menu-radio { padding: 8px 10px; font-size: 12.5px; color: var(--muted); }
 .menu-radio > div { margin-bottom: 8px; font-weight: 600; }
-.menu-radio a {
-  display: inline-block; margin: 0 4px 6px 0; padding: 3px 9px;
+.menu-radio button {
+  display: inline-block; margin: 0 4px 6px 0; padding: 6px 10px;
+  background: transparent; font: inherit; min-height: 32px;
   border: 1px solid var(--border); border-radius: 999px;
   font-size: 11px; text-transform: uppercase; color: var(--muted);
   white-space: nowrap;
 }
-.menu-radio a:hover { border-color: var(--border-strong); color: var(--text); }
-.menu-radio a.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.menu-radio a.all { font-weight: 600; }
+.menu-radio button:hover { border-color: var(--border-strong); color: var(--text); }
+.menu-radio button.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.menu-radio button.all { font-weight: 600; }
+@media (pointer: coarse) {
+  .menu-radio button { min-height: 40px; min-width: 40px; }
+}

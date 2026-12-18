@@ -2,6 +2,28 @@
 
   // How long a listing stays on the New tab after it is published.
   var NEW_WINDOW = 30 * 24 * 60 * 60;
+  var SEARCH_PAGE = 50;
+
+  var languageNames;
+  var languageLocale;
+
+  function languageName(code) {
+    // The directory's locale codes predate the standard names for Japanese
+    // and Korean. Older browsers can still use the saved language code.
+    function locale(value) {
+      return value === "jp" ? "ja" : value === "kr" ? "ko" : value === "multi" ? "mul" : value;
+    }
+    try {
+      var current = locale(currentLanguage());
+      if (current !== languageLocale) {
+        languageNames = new Intl.DisplayNames([current], {type: "language"});
+        languageLocale = current;
+      }
+      return languageNames.of(locale(code)) || code;
+    } catch (_) {
+      return code;
+    }
+  }
 
   class SiteLists {
     constructor() {
@@ -12,7 +34,9 @@
       this.site_add = new SiteAdd();
       this.site_lists = [];
       this.site_lists_db = {};
+      this.category_totals = {};
       this.search_list = new ItemList(Site, "uri");
+      this.search_limit = SEARCH_PAGE;
       this.flagged_list = new ItemList(Site, "uri");
       this.rows = [];
       this.trust = {};
@@ -36,7 +60,7 @@
       this.handleFiltersClick = this.handleFiltersClick.bind(this);
       this.handleSiteAddClick = this.handleSiteAddClick.bind(this);
       this.handlePolicyRetry = this.handlePolicyRetry.bind(this);
-      this.formatFilterTitle = this.formatFilterTitle.bind(this);
+      this.handleMoreSearch = this.handleMoreSearch.bind(this);
       this.setFilterCategory = this.setFilterCategory.bind(this);
       this.getVisibleSiteLists = this.getVisibleSiteLists.bind(this);
       this.update = this.update.bind(this);
@@ -282,10 +306,15 @@
       // beyond clock skew, so a forged future date never counts as new.
       var new_since = Page.head.active === "new" ? Time.timestamp() - NEW_WINDOW : null;
       var by_category = {};
+      this.category_totals = {};
       for (i = 0; i < this.rows.length; i++) {
         row = this.rows[i];
-        if (!this.isBrowsable(row) || !this.passesLangFilter(row)) continue;
+        if (!this.isBrowsable(row)) continue;
         if (new_since !== null && !(row.date_sort >= new_since)) continue;
+        // Alternatives in the empty state must respect the same safety
+        // settings, contributor blocks and New window as the visible cards.
+        this.category_totals[row.category] = (this.category_totals[row.category] || 0) + 1;
+        if (!this.passesLangFilter(row)) continue;
         if (!by_category[row.category]) by_category[row.category] = [];
         by_category[row.category].push(row);
       }
@@ -319,10 +348,10 @@
       this.flagged_list.sync(this.orderRows(flagged));
     }
 
-    // Term-AND search over title, description, tags, address, subcat, and the
-    // category name, ranked by field weight times the trust-adjusted score.
+    // Match every term against the listing and its visible attribution.
+    // Search is directory-wide, including when opened from New or a category.
     searchRows(text) {
-      var terms = text.toLowerCase().split(/\s+/).filter(function(t) { return t.length; }).slice(0, 6);
+      var terms = text.toLowerCase().split(/\s+/).filter(function(t) { return t.length; });
       if (!terms.length) return [];
       var cat_names = {};
       for (var ci = 0; ci < Page.categories.length; ci++) {
@@ -337,6 +366,9 @@
         var description = ("" + (row.description || "")).toLowerCase();
         var tags = ("" + (row.tags || "")).toLowerCase();
         var address = ("" + (row.address || "")).toLowerCase();
+        var submitter = Text.formatUsername(row.directory);
+        if (row.claimed_by) submitter += " " + Text.formatUsername(row.claimed_by);
+        submitter = submitter.toLowerCase();
         var subcat = ("" + (row.subcat || "")).toLowerCase();
         var cat_name = cat_names[row.category] || "";
         var match_score = 0;
@@ -348,7 +380,7 @@
           else if (title.indexOf(term) === 0) field_score = 60;
           else if (title.indexOf(term) !== -1) field_score = 40;
           else if (tags.indexOf(term) !== -1) field_score = 30;
-          else if (address.indexOf(term) !== -1) field_score = 20;
+          else if (address.indexOf(term) !== -1 || submitter.indexOf(term) !== -1) field_score = 20;
           else if (subcat.indexOf(term) !== -1 || cat_name.indexOf(term) !== -1) field_score = 15;
           else if (description.indexOf(term) !== -1) field_score = 10;
           if (!field_score) {
@@ -365,10 +397,11 @@
       return scored.sort(function(a, b) {
         if (b.search_score !== a.search_score) return b.search_score - a.search_score;
         return ("" + a.title).localeCompare("" + b.title);
-      }).slice(0, 50);
+      });
     }
 
     setSearch(text) {
+      if (this.search_text !== text) this.search_limit = SEARCH_PAGE;
       this.search_text = text || "";
       if (this.loaded) {
         this.distribute();
@@ -376,7 +409,13 @@
       Page.projector.scheduleRender();
     }
 
+    handleMoreSearch() {
+      this.search_limit += SEARCH_PAGE;
+      return false;
+    }
+
     setHideAdult(on) {
+      if (!Page.local_storage) return;
       this.hide_adult = !!on;
       Page.local_storage.hide_adult = this.hide_adult;
       Page.saveLocalStorage();
@@ -402,52 +441,39 @@
     }
 
     renderFilterLanguage() {
-      var items = [];
-      for (var i = 0; i < Page.languages.length; i++) {
-        var lang = Page.languages[i];
-        items.push(h("a", {href: "#" + lang, onclick: this.handleFilterLanguageClick, value: lang, classes: {selected: this.filter_lang[lang], long: lang.length > 2}}, lang));
-        items.push(" ");
-      }
-      return h("div.menu-radio",
-        h("div", _("Site languages:") + " "),
-        h("a.all", {href: "#all", onclick: this.handleFilterLanguageClick, value: "all", classes: {selected: isEmpty(this.filter_lang)}}, _("Show all")),
-        items
-      );
+      return h("div.menu-radio", [
+        h("div", _("Site languages:")),
+        ["all"].concat(Page.languages).map(lang => {
+          var all = lang === "all";
+          var selected = all ? isEmpty(this.filter_lang) : !!this.filter_lang[lang];
+          return h("button", {
+            key: lang, type: "button", value: lang, onclick: this.handleFilterLanguageClick,
+            classes: {selected: selected, all: all}, "aria-pressed": String(selected),
+            "aria-label": all ? _("Show all") : languageName(lang)
+          }, all ? _("Show all") : lang);
+        })
+      ]);
     }
 
-    handleFiltersClick() {
+    handleFiltersClick(e) {
       this.menu_filters.items = [];
       this.menu_filters.items.push([this.renderFilterLanguage, null]);
       ((Page.local_storage && Page.local_storage.blocked_contributors) || []).forEach((directory) => {
         this.menu_filters.addItem(_("Unblock {who}", {who: directory}), () => this.setBlocked(directory, false));
       });
-      if (this.menu_filters.visible) {
-        this.menu_filters.hide();
-      } else {
-        this.menu_filters.show();
-      }
+      this.menu_filters.toggle(e.currentTarget);
       return false;
     }
 
     handleSiteAddClick() {
-      if (this.state === "siteadd") {
-        this.state = null;
-      } else {
-        this.state = "siteadd";
-      }
+      if (this.state === "siteadd") return this.site_add.close();
+      this.state = "siteadd";
       this.site_add.updateDb();
       return false;
     }
 
-    formatFilterTitle() {
-      if (isEmpty(this.filter_lang)) {
-        return _("All languages");
-      }
-      var langs = [];
-      for (var lang in this.filter_lang) {
-        langs.push(lang);
-      }
-      return langs.join(", ");
+    allCategoriesUrl() {
+      return Page.head.active === "new" ? "?New" : "?Home";
     }
 
     setFilterCategory(filter_category) {
@@ -460,18 +486,25 @@
     }
 
     getVisibleSiteLists() {
-      if (this.filter_category) {
-        return [this.site_lists_db[this.filter_category]];
-      } else {
-        return this.site_lists;
-      }
+      return this.site_lists.filter(list => !list.isHidden() && list.sites.length);
     }
 
-    renderToolbar() {
+    renderToolbar(visible) {
+      var count;
+      if (visible && visible.length) {
+        var total = visible.reduce((sum, list) => sum + list.sites.length, 0);
+        var shown = visible.reduce((sum, list) => sum + list.visibleCount(), 0);
+        count = total > shown
+          ? _("Showing {shown} of {total} xites", {shown: shown, total: total})
+          : _n(total, "{n} xite", "{n} xites");
+      }
       return h("div.toolbar", [
         h("a.toolbar-submit.button.button-small", {href: "#Submit", onclick: this.handleSiteAddClick, classes: {active: this.state === "siteadd"}}, _("+ Submit a xite")),
-        h("span.toolbar-right", [
-          h("a.toolbar-filter", {href: "#Filters", onmousedown: this.handleFiltersClick, onclick: Page.returnFalse}, this.formatFilterTitle()),
+        count ? h("span.browse-count", {role: "status"}, count) : null,
+        h("div.toolbar-right", [
+          h("button.toolbar-filter", {
+            type: "button", onclick: this.handleFiltersClick, "aria-expanded": String(this.menu_filters.visible)
+          }, _("Languages")),
           this.menu_filters.render(".filter"),
           Page.site_info && Page.site_info.cert_user_id
             ? h("a.toolbar-user", {href: "#Select", onclick: Page.user.certSelect, title: _("Switch identity")}, Page.site_info.cert_user_id.replace("@xid.epix", ""))
@@ -503,16 +536,102 @@
         this.removals.length ? h("div.removal-list", this.removals.map(SiteRemoval.render)) : null,
         this.flagged_list.items.length
           ? h("div.sites.sites-flat", this.flagged_list.items.map(function(item) { return item.render(); }))
-          : (!this.removals.length ? h("h2.empty", _("No flagged listings.")) : null)
+          : (!this.removals.length ? h("h2.empty", this.isLoading()
+              ? _("More listings may appear as the directory loads.") : _("No flagged listings.")) : null)
+      ]);
+    }
+
+    renderFilters() {
+      var selected = this.site_lists_db[this.filter_category];
+      var languages = Object.keys(this.filter_lang);
+      if (!selected && !languages.length) return null;
+      return h("div.active-filters", [
+        selected ? h("a.filter-chip", {
+          href: this.allCategoriesUrl(), onclick: Page.handleLinkClick,
+          "aria-label": _("Remove {filter}", {filter: _(selected.row.title)})
+        }, _(selected.row.title)) : null,
+        languages.map(code => {
+          var name = languageName(code);
+          return h("button.filter-chip", {
+            key: code, type: "button", value: code, onclick: this.handleFilterLanguageClick,
+            "aria-label": _("Remove {filter}", {filter: name})
+          }, name);
+        })
+      ]);
+    }
+
+    renderEmpty() {
+      var selected = this.site_lists_db[this.filter_category];
+      var languages = Object.keys(this.filter_lang);
+      var language = languages.length === 1 ? languageName(languages[0]) : null;
+      var category = selected && _(selected.row.title);
+      if (category && currentLanguage() === "en") category = category.toLowerCase();
+      var title = _("Nothing matches your filters");
+      var detail;
+      var actions = [];
+      if (this.isLoading()) {
+        title = _("Loading listings…");
+        detail = _("More listings may appear as the directory loads.");
+      } else if (this.search_text) {
+        title = _("Nothing found. Try fewer or shorter words.");
+      } else if (selected && language) {
+        title = _("No {category} in {language}", {category: category, language: language});
+      } else if (this.num_total === 0) {
+        title = _("The directory is empty");
+        detail = _("Be the first: submit a xite and stand behind it with your xId.");
+      } else if (Page.head.active === "new" && !selected && !languages.length) {
+        title = _("Nothing new this month");
+        detail = _("Xites published in the last 30 days show here. Popular lists the whole directory.");
+      }
+
+      var otherLanguages = selected && this.category_totals[this.filter_category];
+      var otherCategories = selected && this.site_lists.reduce((count, list) => count + list.sites.length, 0);
+      if (!this.isLoading() && selected && languages.length) {
+        var alternatives = [];
+        if (otherLanguages) alternatives.push(_("{n} in other languages", {n: otherLanguages}));
+        if (otherCategories) alternatives.push(_("{n} in other categories", {n: otherCategories}));
+        if (alternatives.length) detail = alternatives.join(" · ");
+      }
+      if (languages.length && (!selected || otherLanguages)) {
+        actions.push(h("button.empty-action", {
+          key: "languages", type: "button", value: "all", onclick: this.handleFilterLanguageClick
+        }, otherLanguages > 1 ? _("Show all {n} {category}", {n: otherLanguages, category: category}) : _("All languages")));
+      }
+      if (this.filter_category != null) {
+        actions.push(h("a.empty-action", {
+          key: "categories", href: this.allCategoriesUrl(), onclick: Page.handleLinkClick
+        }, language ? _("Browse {language} xites", {language: language}) : _("All categories")));
+      }
+      if (this.search_text) {
+        actions.push(h("button.empty-action", {
+          key: "search", type: "button", onclick: Page.head.handleSearchClear
+        }, _("Clear search")));
+      } else if (Page.head.active === "new" && !otherLanguages && !otherCategories) {
+        actions.push(h("a.empty-action", {key: "popular", href: "?Home", onclick: Page.handleLinkClick}, _("Popular")));
+      }
+      return h("div.empty-state", [
+        this.renderFilters(),
+        h("h2.empty-state-title", title),
+        detail ? h("div.empty-state-text", detail) : null,
+        actions.length ? h("div.empty-actions", actions) : null
       ]);
     }
 
     renderSearch() {
+      var total = this.search_list.items.length;
+      var more = total > this.search_limit;
+      var summary = more
+        ? _("Showing {shown} of {total} results for “{q}”", {shown: this.search_limit, total: total, q: this.search_text})
+        : _n(total, "{n} result for “{q}”", "{n} results for “{q}”", {q: this.search_text});
       return h("div.search-view", [
-        h("div.search-summary", _n(this.search_list.items.length, "{n} result for “{q}”", "{n} results for “{q}”", {q: this.search_text})),
-        this.search_list.items.length
-          ? h("div.sites.sites-flat", this.search_list.items.map(function(item) { return item.render(); }))
-          : h("h2.empty", _("Nothing found. Try fewer or shorter words."))
+        h("div.search-summary", {role: "status"}, [
+          h("strong", _("Search all xites")),
+          total || !this.isLoading() ? h("span", summary) : null
+        ]),
+        total ? this.renderFilters() : null,
+        total ? h("div.sites.sites-flat", this.search_list.items.slice(0, this.search_limit).map(item => item.render()))
+          : this.renderEmpty(),
+        more ? h("button.more", {type: "button", onclick: this.handleMoreSearch}, _("Show more…")) : null
       ]);
     }
 
@@ -543,7 +662,8 @@
     render() {
       var loading = this.isLoading();
       var props = {classes: {"state-siteadd": this.state === "siteadd"}, "aria-busy": String(loading)};
-      if (!this.loaded || (loading && !this.num_total && !this.removals.length && !this.state)) {
+      if (!this.loaded || (loading && !this.num_total && !this.removals.length && !this.state &&
+          !this.search_text && !this.filter_category && isEmpty(this.filter_lang))) {
         return h("div#SiteLists", props, this.renderSkeleton());
       }
       if (this.policy_unavailable) {
@@ -556,44 +676,21 @@
         );
       }
 
-      var i = 0;
-      var body;
+      var body, visible;
       if (Page.head.active === "flagged") {
         body = this.renderFlagged();
       } else if (this.search_text) {
         body = this.renderSearch();
       } else {
-        var any = false;
-        for (var si = 0; si < this.site_lists.length; si++) {
-          if (this.site_lists[si].sites.length) {
-            any = true;
-            break;
-          }
-        }
-        if (!any && Page.head.active === "new" && this.num_total !== 0) {
-          body = h("div.empty-state", [
-            h("div.empty-state-title", _("Nothing new this month")),
-            h("div.empty-state-text", _("Xites published in the last 30 days show here. Popular lists the whole directory."))
-          ]);
-        } else if (!any) {
-          body = h("div.empty-state", [
-            h("div.empty-state-title", this.num_total === 0 ? _("The directory is empty") : _("Nothing matches your filters")),
-            h("div.empty-state-text", this.num_total === 0
-              ? _("Be the first: submit a xite and stand behind it with your xId.")
-              : _("Loosen the language filter, or show adult-rated xites, to see more."))
-          ]);
-        } else {
-          body = h("div.sitelists", this.site_lists.map(function(site_list) {
-            if (site_list.sites.length) {
-              i++;
-            }
-            return site_list.render(i);
-          }));
-        }
+        visible = this.getVisibleSiteLists();
+        body = visible.length ? [
+          this.renderFilters(),
+          h("div.sitelists", {classes: {single: this.filter_category != null}}, visible.map((list, i) => list.render(i + 1)))
+        ] : this.renderEmpty();
       }
 
       return h("div#SiteLists", props,
-        this.renderToolbar(),
+        this.renderToolbar(visible),
         this.site_add.render(),
         body,
         h("div.clear", " ")

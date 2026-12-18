@@ -18,6 +18,8 @@
       this.sync_hide_timer = null;
       this.sync_files = 0;
       this.sync_peers = 0;
+      this.sync_tasks = 0;
+      this.sync_missing = 0;
 
       this.user = new User();
       this.on_site_info.then(() => {
@@ -106,30 +108,15 @@
       var param = parts.slice(1).join(":");
       var previous = this.head.active;
       this.content = this.site_lists;
-      if (page === "Category") {
-        this.site_lists.setFilterCategory(parseInt(param));
-        this.clearSearch();
-        if (this.head.active === "flagged") this.head.active = "popular";
-      } else if (page === "Search") {
-        this.site_lists.setFilterCategory(null);
-        if (this.head.active === "flagged") this.head.active = "popular";
-        this.head.search_text = param;
-        this.site_lists.setSearch(param);
-      } else {
-        this.head.active = page === "Flagged" ? "flagged" : page === "New" ? "new" : "popular";
-        this.site_lists.setFilterCategory(null);
-        this.clearSearch();
-      }
-      if (previous !== this.head.active && this.site_lists.loaded) this.site_lists.distribute();
+      var search = page === "Search" ? param : "";
+      var category = page === "Category" ? parseInt(param, 10) : page === "New" ? Number(this.params.category) : null;
+      this.head.active = search ? "search" : page === "Flagged" ? "flagged" : page === "New" ? "new" : "popular";
+      this.site_lists.setFilterCategory(category || null);
+      this.head.search_text = search;
+      if (this.site_lists.search_text !== search) this.site_lists.setSearch(search);
+      else if (previous !== this.head.active && this.site_lists.loaded) this.site_lists.distribute();
       Page.projector.scheduleRender();
       this.log("Route", page, param);
-    }
-
-    clearSearch() {
-      if (this.head.search_text) {
-        this.head.search_text = "";
-        this.site_lists.setSearch("");
-      }
     }
 
     setUrl(url, mode) {
@@ -213,6 +200,7 @@
       super.onCloseWebsocket();
       // A reply lost with this connection must not block the next refresh.
       if (this.site_lists) this.site_lists.cancelUpdate();
+      if (this.user) this.user.selecting = false;
       if (window.RemovalPolicy) RemovalPolicy.resetAliases();
     }
 
@@ -271,30 +259,35 @@
       }
     }
 
-    // User files can start arriving after the root download reports zero tasks.
-    // Allow a longer gap while connecting than between batches of files.
+    // Track transfer activity independently of background database reads.
+    // A node can keep reporting the same missing files long after transfers
+    // stop. Only new progress can extend the footer's lifetime.
     updateSyncState(site_info) {
       var event = site_info.event || [];
       var userFile = (event[0] === "file_added" || event[0] === "file_done") &&
         typeof event[1] === "string" && event[1].startsWith("data/users/");
-      var busy = (site_info.tasks || 0) > 0 || (site_info.bad_files || 0) > 0;
-      if (!this.sync_visible) this.sync_files = 0;
+      var tasks = site_info.tasks || 0;
+      var missing = site_info.bad_files || 0;
+      if (!userFile && tasks === this.sync_tasks && missing === this.sync_missing) return;
+      this.sync_tasks = tasks;
+      this.sync_missing = missing;
+      if (!userFile && !tasks && !missing && !this.sync_hide_timer) return;
+      if (!this.sync_hide_timer) this.sync_files = 0;
       if (userFile && event[0] === "file_done") this.sync_files++;
-      if (busy || userFile) this.sync_visible = true;
-      if (!this.sync_visible) return;
+      // Keep isolated updates to an already populated directory quiet.
+      if (!this.site_lists.num_total || tasks > 1 || this.sync_files > 1) this.sync_visible = true;
       this.sync_peers = site_info.peers_serving || site_info.peers || 0;
-      if (busy || userFile) {
-        clearTimeout(this.sync_hide_timer);
-        this.sync_hide_timer = null;
-      }
-      if (busy || this.sync_hide_timer) return;
+      // Allow time for a queued fetch to connect, but always arm an idle
+      // timer, even if the node never sends a final tasks-zero event.
+      var waiting = tasks > 0 || (userFile && event[0] === "file_added");
+      clearTimeout(this.sync_hide_timer);
       this.sync_hide_timer = setTimeout(() => {
         this.sync_hide_timer = null;
         this.sync_visible = false;
         // The last file notice can precede its database rows.
         if (this.on_local_storage.resolved) this.site_lists.scheduleUpdate();
         this.projector.scheduleRender();
-      }, userFile && event[0] === "file_added" ? 30000 : 1500);
+      }, waiting ? 10000 : 1200);
     }
 
     setSiteInfo(site_info) {
@@ -305,7 +298,10 @@
       var first = !this.site_info;
       if (!site_info.content || site_info.content.address === undefined) {
         if (first) return;
-        site_info = Object.assign({}, site_info, {content: this.site_info.content});
+        site_info = Object.assign({}, site_info, {
+          address: site_info.address || this.site_info.address,
+          content: this.site_info.content
+        });
       }
       this.site_info = site_info;
       var policyChanged = false;

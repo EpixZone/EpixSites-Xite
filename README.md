@@ -4,7 +4,7 @@ Search and discover xites on [EpixNet](https://epixnet.io). A decentralized dire
 
 ## Features
 
-- Free-text search over titles, descriptions, tags, addresses, and categories
+- Search by title, description, tag, address, category, or the public name shown on a card
 - Browse by category and language (Yahoo-style directory under a search box)
 - Content ratings: every listing declares General / Mature / Adult, and the community votes on the real label
 - Listing states: Unverified, Verified, Mislabeled, Reported, Delisted, driven by weighted community votes and reports
@@ -56,10 +56,20 @@ Popular shows all categories subject to your language and content filters.
 New shows listings from the last 30 days. Selecting a tab clears the current
 category and search. A successful submission returns to Popular.
 
+Search covers all dates and categories. Clearing the search restores the
+previous tab and category. Language preferences, content filters and local
+contributor blocks still apply. Counts show how many results are on screen.
+Use Show more to reach the remaining matches.
+
+If saving fails, the form keeps the draft open. Once the node saves the
+record locally, Retry publishing sends that record again without signing
+or writing another listing. The original xId must still be active.
+
 On a fresh node, listings can arrive in batches as the node verifies each
-author's files. The footer counts downloaded files and peers. The page checks
-for new rows once more when transfers settle and when the node restores
-previously deferred authors.
+author's files. The footer counts downloaded files and peers, then disappears
+automatically when transfers settle. The final check for new rows runs in the
+background. The directory also checks when the node restores previously
+deferred authors.
 
 Per-user signed-CRDT merge files (epix-orset-1) under `data/users/<dir>/`:
 

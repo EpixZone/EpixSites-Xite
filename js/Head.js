@@ -13,11 +13,21 @@
 
     setSearch(text, mode) {
       this.search_text = text;
-      Page.site_lists.setSearch(text);
+      if (text === Page.site_lists.search_text) return;
       if (text) {
+        // The wrapper keeps this with the search history entry. Back and
+        // Forward can then restore the right tab and category on clear.
+        if (this.active !== "search") {
+          var category = Page.site_lists.filter_category;
+          var origin = "Home";
+          if (this.active === "flagged") origin = "Flagged";
+          else if (this.active === "new") origin = category ? "New&category=" + category : "New";
+          else if (category) origin = "Category:" + category;
+          Page.history_state.search_return = origin;
+        }
         Page.setUrl("?Search:" + encodeURIComponent(text), mode || "replace");
-      } else if (Page.params.url && Page.params.url.indexOf("Search:") === 0) {
-        Page.setUrl("?", "replace");
+      } else if (this.active === "search") {
+        Page.setUrl("?" + (Page.history_state.search_return || "Home"), "replace");
       }
     }
 
@@ -43,13 +53,15 @@
     }
 
     handleSearchClear() {
-      this.search_text = "";
       this.setSearch("", "replace");
+      var input = document.querySelector(".searchbox-input");
+      if (input) input.focus();
       Page.projector.scheduleRender();
       return false;
     }
 
     handleAdultClick() {
+      if (!Page.on_local_storage.resolved) return false;
       Page.site_lists.setHideAdult(!Page.site_lists.hide_adult);
       return false;
     }
@@ -76,7 +88,8 @@
     }
 
     renderSyncBanner() {
-      if (!Page.site_lists.isLoading()) return null;
+      // The final database check and later background reads run silently.
+      if (Page.site_lists.loaded && (!Page.sync_visible || Page.site_lists.policy_unavailable)) return null;
       var counts = [];
       if (Page.sync_visible && Page.sync_files) counts.push(_n(Page.sync_files, "{n} file", "{n} files"));
       if (Page.sync_visible && Page.sync_peers) counts.push(_n(Page.sync_peers, "{n} peer", "{n} peers"));
@@ -102,13 +115,14 @@
           h("div.searchbox", {classes: {filled: !!this.search_text}}, [
             h("span.searchbox-icon"),
             h("input.searchbox-input", {
-              type: "search", placeholder: _("Search xites…"), value: this.search_text,
+              type: "search", placeholder: _("Search all xites"), value: this.search_text,
               oninput: this.handleSearchInput, onkeydown: this.handleSearchKeydown,
-              "aria-label": _("Search xites"), spellcheck: "false", autocomplete: "off"
+              "aria-label": _("Search all xites"), spellcheck: "false", autocomplete: "off"
             }),
-            this.search_text ? h("a.searchbox-clear", {href: "#Clear", onclick: this.handleSearchClear}, "×") : null
+            this.search_text ? h("button.searchbox-clear", {type: "button", "aria-label": _("Clear search"), onclick: this.handleSearchClear}, "×") : null
           ]),
-          h("a.adult-filter.tip", {href: "#Adult", onclick: this.handleAdultClick, classes: {showing: !hiding_adult},
+          h("button.adult-filter.tip", {type: "button", disabled: !Page.on_local_storage.resolved,
+            onclick: this.handleAdultClick, classes: {showing: !hiding_adult},
             "data-tip": hiding_adult
               ? _("Adult-rated xites are hidden. Click to show them.")
               : _("Adult-rated xites are shown. Click to hide them."),

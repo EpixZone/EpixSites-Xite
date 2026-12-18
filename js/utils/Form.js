@@ -1,7 +1,10 @@
 (function() {
 
+  var nextId = 0;
+
   class Form {
     constructor() {
+      this.id = "form-" + (++nextId);
       this.hidden = false;
       this.attached = false;
       this.reset = this.reset.bind(this);
@@ -28,16 +31,23 @@
       this.invalid = {};
       this.nodes = {};
       this.fields = [];
+      this.submitting = false;
+      this.retryPublish = null;
+      this.error = null;
     }
 
     setData(data) {
       this.data = data;
       this.data_original = JSON.parse(JSON.stringify(data));
+      this.invalid = {};
+      this.retryPublish = null;
+      this.error = null;
     }
 
     handleInput(e) {
       this.data[e.target.name] = e.target.value;
       this.invalid[e.target.name] = false;
+      this.error = null;
       return false;
     }
 
@@ -66,11 +76,18 @@
     }
 
     h(tag, props, childs) {
-      this.inputs[props.name] = [tag, props, childs];
+      if (props.name) this.inputs[props.name] = props;
       if (props.value == null) props.value = this.data[props.name];
       if (props.id == null) props.id = props.name;
       if (props.oninput == null) props.oninput = this.handleInput;
       props.afterCreate = this.storeNode;
+      props.afterUpdate = this.storeNode;
+      var errorId = this.id + "-" + props.name + "-error";
+      if (props.name) {
+        props.inert = this.submitting || !!this.retryPublish;
+        props["aria-invalid"] = String(!!this.invalid[props.name]);
+        props["aria-describedby"] = this.invalid[props.name] ? errorId : null;
+      }
       if (!props.classes) props.classes = {};
       if (this.invalid[props.name] || this.invalid[props.for]) {
         props.classes.invalid = true;
@@ -80,7 +97,7 @@
       if (this.invalid[props.name]) {
         return [
           h(tag, props, childs),
-          h("div.invalid-reason", {key: "reason-" + props.name, enterAnimation: Animation.slideDown, exitAnimation: Animation.slideUp}, this.invalid[props.name])
+          h("div.invalid-reason", {id: errorId, key: errorId}, this.invalid[props.name])
         ];
       } else {
         return h(tag, props, childs);
@@ -94,40 +111,87 @@
     }
 
     validate() {
-      var valid = true;
+      var first = null;
       this.invalid = {};
+      this.error = null;
       for (var name in this.inputs) {
-        var entry = this.inputs[name];
-        var tag = entry[0];
-        var props = entry[1];
-        var childs = entry[2];
-        if (props.required && !props.value) {
+        var props = this.inputs[name];
+        var value = this.data[name];
+        if (props.required && typeof value === "string") value = this.data[name] = value.trim();
+        if (props.required && !value) {
           this.invalid[name] = _("This field is required");
-          if (this.nodes[props.name]) Animation.shake(this.nodes[props.name]);
-          valid = false;
         } else if (props.validate) {
-          var field_error;
-          if (Array.isArray(props.validate)) {
-            for (var i = 0; i < props.validate.length; i++) {
-              field_error = props.validate[i](props.value);
-              if (field_error) break;
-            }
-          } else {
-            field_error = props.validate(props.value);
+          for (var check of [].concat(props.validate)) {
+            this.invalid[name] = check(value);
+            if (this.invalid[name]) break;
           }
-          if (field_error) {
-            valid = false;
-            this.invalid[name] = field_error;
-          }
-        } else {
-          this.invalid[name] = false;
         }
+        if (!first && this.invalid[name]) first = name;
       }
       Page.projector.scheduleRender();
-      return valid;
+      if (first && this.nodes[first]) {
+        // Wait for inline errors to be laid out before centering the field.
+        window.requestAnimationFrame(() => {
+          var field = this.nodes[first];
+          if (!field) return;
+          var control = field.querySelector(".radio") || field;
+          control.focus({preventScroll: true});
+          field.scrollIntoView({block: "center", inline: "nearest"});
+        });
+      }
+      return !first;
+    }
+
+    static saveError(result) {
+      if (result && (result.cancelled || result.notified)) return null;
+      if (result && typeof result.retryPublish === "function") return result.error;
+      return _("Could not save your changes. Please try again.");
+    }
+
+    // The wrapper sends no response when its confirmation is closed with X.
+    // Leave the draft editable until consent, and ignore stale confirmations.
+    // The write itself still checks the current community rules.
+    static waitingForRules(form, resume) {
+      form.rulesRequest = null;
+      if (Page.local_storage.community_rules_version === User.COMMUNITY_RULES_VERSION) return false;
+      var request = form.rulesRequest = {};
+      var draft = JSON.stringify(form.data);
+      var directory = Page.user.getUserDirectory();
+      Page.user.ensureCommunityRules(accepted => {
+        if (accepted && form.rulesRequest === request && !form.hidden &&
+            directory === Page.user.getUserDirectory() && draft === JSON.stringify(form.data)) resume();
+      });
+      return true;
+    }
+
+    save(action, onSuccess) {
+      if (this.submitting) return;
+      if (!this.retryPublish && action !== this.deleteRow &&
+          Form.waitingForRules(this, () => this.save(action, onSuccess))) return;
+      this.submitting = true;
+      this.error = null;
+      Page.projector.scheduleRender();
+      if (this.retryPublish) return this.retryPublish();
+      action((result) => {
+        this.submitting = false;
+        this.retryPublish = result && result.retryPublish;
+        if (result === "ok") {
+          if (onSuccess) onSuccess();
+          else this.hidden = true;
+        } else {
+          this.error = Form.saveError(result);
+        }
+        Page.projector.scheduleRender();
+      });
+    }
+
+    renderError() {
+      return this.error ? h("div.form-error", {role: "alert"}, this.error) : null;
     }
 
     handleCancelClick() {
+      if (this.submitting) return false;
+      this.rulesRequest = null;
       this.hidden = true;
       for (var key in this.data_original) {
         this.data[key] = this.data_original[key];
@@ -137,26 +201,14 @@
     }
 
     handleSubmitClick() {
-      if (!this.validate()) {
-        return false;
-      }
-      this.saveRow((res) => {
-        if (res === "ok") {
-          this.hidden = true;
-          Page.projector.scheduleRender();
-        }
-      });
+      if (!this.submitting && (this.retryPublish || this.validate())) this.save(this.saveRow);
       return false;
     }
 
     handleDeleteClick() {
-      Page.cmd("wrapperConfirm", [_("Are you sure you want to delete this item?"), _("Delete")], () => {
-        this.deleteRow((res) => {
-          if (res === "ok") {
-            this.hidden = true;
-            Page.projector.scheduleRender();
-          }
-        });
+      if (this.submitting || this.retryPublish) return false;
+      Page.cmd("wrapperConfirm", [_("Are you sure you want to delete this item?"), _("Delete")], (answer) => {
+        if (answer === 1 || answer === true) this.save(this.deleteRow);
       });
       return false;
     }
@@ -165,6 +217,7 @@
       var id = e.currentTarget.attributes.for.value;
       this.data[id] = e.currentTarget.value;
       this.invalid[id] = false;
+      this.error = null;
       Page.projector.scheduleRender();
       return false;
     }
@@ -210,9 +263,11 @@
       return h("div.form-takeover-container", {key: this, afterCreate: Animation.show, classes: {hidden: this.hidden}}, [
         h("div.form.form-takeover" + classname, {afterCreate: Animation.slideDown, exitAnimation: Animation.slideUp},
           this.fields.map(this.renderField),
+          this.renderError(),
           h("a.cancel.link", {href: "#Cancel", onclick: this.handleCancelClick}, _("Cancel")),
-          this.deleteRow ? h("a.button.button-submit.button-outline", {href: "#Delete", onclick: this.handleDeleteClick}, _("Delete")) : null,
-          h("a.button.button-submit", {href: "#Modify", onclick: this.handleSubmitClick}, _("Modify"))
+          this.deleteRow && !this.retryPublish ? h("a.button.button-submit.button-outline", {href: "#Delete", onclick: this.handleDeleteClick}, _("Delete")) : null,
+          h("a.button.button-submit", {href: "#Modify", onclick: this.handleSubmitClick, classes: {loading: this.submitting}},
+            this.retryPublish ? _("Retry publishing") : _("Modify"))
         )
       ]);
     }

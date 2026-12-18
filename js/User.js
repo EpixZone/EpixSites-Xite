@@ -96,17 +96,24 @@
     }
 
     certSelect(cb) {
+      if (this.selecting) return false;
+      this.selecting = true;
       Page.cmd("certXid", {}, (res) => {
-        this.log("certXid result", res);
-        if (res === "ok") {
-          setTimeout(() => {
-            Page.reloadSiteInfo();
-            if (typeof cb === "function") cb(res);
-          }, 500);
-        } else {
-          if (typeof cb === "function") cb(res);
+        if (res !== "ok") {
+          this.selecting = false;
+          return;
         }
+        // Selecting "None" also returns ok. Resume only after the node
+        // confirms the active xId and the page is using that identity.
+        Page.cmd("siteInfo", {}, (info) => {
+          this.selecting = false;
+          if (!info || info.error) return;
+          Page.setSiteInfo(info);
+          if (info.auth_address !== this.auth_address) this.setAuthAddress(info.auth_address);
+          if (info.cert_user_id && typeof cb === "function") cb(res);
+        });
       });
+      return false;
     }
 
     resolveXid(address, cb) {
@@ -149,11 +156,10 @@
     // Read a collection's merge file (all signed record versions).
     getRecords(collection, cb) {
       Page.cmd("fileGet", [this.getPath() + "/" + collection + ".json", false], (data) => {
-        var container = data ? JSON.parse(data) : null;
-        if (!container || !container.post) {
-          container = {"record_format": "epix-orset-1", "post": []};
-        }
-        cb(container);
+        if (data == null) return cb({"record_format": "epix-orset-1", "post": []});
+        var container;
+        try { container = JSON.parse(data); } catch (_) { return cb(null); }
+        cb(container && Array.isArray(container.post) ? container : null);
       });
     }
 
@@ -164,19 +170,21 @@
     // signed as a hashed last-writer-wins file instead. Creating all of them up
     // front makes the first declaration cover every collection.
     ensureCollections(cb) {
+      var directory = this.getPath();
       var pending = this.mergeCollections().slice();
       var next = () => {
         if (!pending.length) {
           if (typeof cb === "function") cb();
           return;
         }
-        var path = this.getPath() + "/" + pending.shift() + ".json";
+        var path = directory + "/" + pending.shift() + ".json";
         Page.cmd("fileGet", [path, false], (data) => {
+          if (data && data.error) return cb(false);
           if (data != null) {
             next();
           } else {
             var empty = {"record_format": "epix-orset-1", "post": []};
-            Page.cmd("fileWrite", [path, Text.fileEncode(empty)], () => next());
+            Page.cmd("fileWrite", [path, Text.fileEncode(empty)], res => res === "ok" ? next() : cb(false));
           }
         });
       };
@@ -191,24 +199,36 @@
       var decision = target !== null ? SiteRemoval.check(target) : {status: "allowed"};
       if (decision.status !== "allowed") {
         SiteRemoval.notify(decision);
-        if (cb) cb({error: SiteRemoval.message(decision)});
+        if (cb) cb({error: SiteRemoval.message(decision), notified: true});
         return;
       }
       var container = {"record_format": "epix-orset-1", "post": [record]};
-      Page.cmd("fileWrite", [this.getPath() + "/" + collection + ".json", Text.fileEncode(container)], (res_write) => {
-        if (res_write !== "ok") { if (cb) cb(res_write); return; }
-        this.ensureCollections(() => {
-          var current = target !== null ? SiteRemoval.check(target) : {status: "allowed"};
-          if (current.status !== "allowed") {
-            SiteRemoval.notify(current);
-            if (cb) cb({error: SiteRemoval.message(current)});
-            return;
+      var path = this.getPath();
+      Page.cmd("fileWrite", [path + "/" + collection + ".json", Text.fileEncode(container)], (res_write) => {
+        if (res_write !== "ok") { if (cb) cb(null); return; }
+        // The record already exists locally. Keep the original completion
+        // callback, and retry only publishing, never signing a second listing.
+        var unconfirmed = (error) => {
+          if (cb) cb({error: error || _("Saved locally. Publication is unconfirmed."), retryPublish: publish});
+        };
+        var ready = false;
+        var publish = () => {
+          if (this.getPath() !== path) return unconfirmed(_("Switch back to the original xId to retry."));
+          if (!ready) {
+            return this.ensureCollections((ok) => {
+              if (ok === false) return unconfirmed();
+              ready = true;
+              publish();
+            });
           }
-          Page.cmd("sitePublish", {"inner_path": this.getPath() + "/content.json"}, (res_pub) => {
-            this.log("saveRecord", collection, res_write, res_pub);
-            if (typeof cb === "function") cb(res_pub === "ok" ? "ok" : (res_pub || {error: _("Publication did not complete.")}));
+          var current = target !== null ? SiteRemoval.check(target) : {status: "allowed"};
+          if (current.status !== "allowed") return unconfirmed(SiteRemoval.message(current));
+          Page.cmd("sitePublish", {"inner_path": path + "/content.json"}, (res_pub) => {
+            if (res_pub !== "ok") return unconfirmed();
+            if (cb) cb("ok");
           });
-        });
+        };
+        publish();
       });
     }
 
@@ -236,12 +256,14 @@
       if (!deleted && (!Page.local_storage || Page.local_storage.community_rules_version !== COMMUNITY_RULES_VERSION)) {
         this.ensureCommunityRules((accepted) => {
           if (accepted) this.editRecord(collection, key, fields, deleted, cb);
-          else if (cb) cb({error: "Community rules were not accepted"});
+          else if (cb) cb({cancelled: true, error: "Community rules were not accepted"});
         });
         return;
       }
       var target = SiteRemoval.target(collection, Object.assign({}, fields, {deleted: deleted === true}));
+      var path = this.getPath();
       var proceed = () => this.getRecords(collection, (container) => {
+        if (!container || this.getPath() !== path) { if (cb) cb(null); return; }
         var maxClock = 0, orig = null;
         container.post.forEach((r) => {
           if (r.key === key) {
@@ -265,12 +287,12 @@
         var decision = target !== null ? SiteRemoval.check(target) : {status: "allowed"};
         if (decision.status !== "allowed") {
           SiteRemoval.notify(decision);
-          if (cb) cb({error: SiteRemoval.message(decision)});
+          if (cb) cb({error: SiteRemoval.message(decision), notified: true});
           return;
         }
         Page.cmd("recordSign", [record], (signed) => {
-          if (!signed || signed.error) {
-            if (cb) cb(signed);
+          if (!signed || signed.error || this.getPath() !== path) {
+            if (cb) cb(null);
             return;
           }
           this.saveRecord(collection, signed, (res) => {
@@ -289,7 +311,7 @@
           return proceed();
         }
         SiteRemoval.notify(decision);
-        if (cb) cb({error: SiteRemoval.message(decision)});
+        if (cb) cb({error: SiteRemoval.message(decision), notified: true});
       });
     }
 
@@ -386,6 +408,7 @@
     moderateDelete(target_dir, site_id, cb) {
       var target = new User(null, target_dir);
       target.getRecords("sites", (container) => {
+        if (!container) { if (cb) cb(null); return; }
         var maxClock = 0, orig = null;
         container.post.forEach((r) => {
           if (r.key === "site_" + site_id) {
