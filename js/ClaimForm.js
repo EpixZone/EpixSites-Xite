@@ -161,7 +161,7 @@
         this.checking = false;
         if (res === "ok") {
           this.hidden = true;
-          Page.cmd("wrapperNotification", ["done", _("Ownership verified. This listing is now yours to manage.")]);
+          Page.cmd("wrapperNotification", ["done", _("Xite key control verified. You can now manage this listing.")]);
           Page.site_lists.update();
         } else {
           this.error = _("Could not save the claim. Your data may still be syncing, try again in a moment.");

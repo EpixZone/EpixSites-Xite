@@ -1,5 +1,8 @@
 (function() {
 
+  // Bump when COMMUNITY-RULES.md changes; contributors accept each version once.
+  var COMMUNITY_RULES_VERSION = "2026-09-16";
+
   class User {
     constructor(auth_address, directory) {
       this.starred = {};
@@ -209,6 +212,19 @@
       });
     }
 
+    ensureCommunityRules(cb) {
+      Page.on_local_storage.then(() => {
+        var version = COMMUNITY_RULES_VERSION;
+        if (Page.local_storage.community_rules_version === version) { cb(true); return; }
+        var rules = _("Before contributing: do not post or link to child sexual exploitation, non-consensual intimate material, harassment, threats, scams, malware, private personal information, or material you do not have permission to share. Follow applicable law and respect other people's rights. Listings and reports are public, signed, and may remain on other peers after removal. Do not include sensitive information in public reports. Moderators may remove abusive listings. Blocking affects this device. By choosing Agree, you accept these community rules.");
+        Page.cmd("wrapperConfirm", [rules, [_("Agree"), _("Cancel")]], (answer) => {
+          if (answer !== 1) { cb(false); return; }
+          Page.local_storage.community_rules_version = version;
+          Page.saveLocalStorage(() => cb(true));
+        });
+      });
+    }
+
     // Build + sign a version of a keyed record and save it. Handles create,
     // edit, and delete uniformly: it reads the collection, carries the immutable
     // origin (nonce/date_added) of any prior version of this `key` forward, and
@@ -217,6 +233,13 @@
     // so an edit or re-toggle SUPERSEDES the prior record instead of adding one.
     editRecord(collection, key, fields, deleted, cb) {
       if (cb == null) cb = null;
+      if (!deleted && (!Page.local_storage || Page.local_storage.community_rules_version !== COMMUNITY_RULES_VERSION)) {
+        this.ensureCommunityRules((accepted) => {
+          if (accepted) this.editRecord(collection, key, fields, deleted, cb);
+          else if (cb) cb({error: "Community rules were not accepted"});
+        });
+        return;
+      }
       var target = SiteRemoval.target(collection, Object.assign({}, fields, {deleted: deleted === true}));
       var proceed = () => this.getRecords(collection, (container) => {
         var maxClock = 0, orig = null;
@@ -408,6 +431,7 @@
   }
 
   Object.assign(User.prototype, LogMixin);
+  User.COMMUNITY_RULES_VERSION = COMMUNITY_RULES_VERSION;
   window.User = User;
 
 })();

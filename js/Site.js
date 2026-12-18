@@ -142,6 +142,17 @@
       var my_report = Page.user.my_reports[uri];
       var my_vouch = Page.user.my_vouches[uri];
       this.menu_actions.items = [];
+      if (!this.isMine()) {
+        this.menu_actions.addItem(_("Block this contributor on this device"), () => {
+          Page.site_lists.setBlocked(this.row.directory, true);
+        });
+        if (this.row.claimed_by && this.row.claimed_by !== this.row.directory) {
+          this.menu_actions.addItem(_("Block this owner on this device"), () => {
+            Page.site_lists.setBlocked(this.row.claimed_by, true);
+          });
+        }
+        this.menu_actions.addItem("---", null);
+      }
 
       if (!this.isMine()) {
         var reasons = Trust.reasons();
@@ -316,7 +327,7 @@
         } else if (info.state === "mislabeled") {
           chips.push(h("span.chip.chip-state.chip-mislabeled", {key: "state", title: _("The community rates this stricter than its submitter declared")}, _("Mislabeled")));
         } else if (info.state === "verified") {
-          chips.push(h("span.chip.chip-state.chip-verified", {key: "state", title: _("Community-confirmed rating")}, "✓"));
+          chips.push(h("span.chip.chip-state.chip-verified", {key: "state", title: _("Community content rating; not a safety or rights review")}, "✓"));
         }
         if (info.caution) {
           chips.push(h("span.chip.chip-caution", {key: "caution", title: _("This xite has an open report")}, "!"));
