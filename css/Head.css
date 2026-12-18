@@ -1,20 +1,35 @@
 /* Header: sync bar, logo, search, safe toggle, tabs. The top-right corner
    stays clear for the wrapper's floating fixbutton (48px circle). */
 
-.syncbar {
-  position: fixed; top: 0; left: 0; right: 0; height: 2px;
-  background: var(--accent-soft); opacity: 0; pointer-events: none;
-  transition: opacity 0.3s ease-out; z-index: 100; overflow: hidden;
+/* Keep the directory in place as listings arrive. Peer downloads have no
+   known total, so the top edge of the footer shows activity. */
+.sync-banner {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 50;
+  background: var(--surface); border-top: 1px solid var(--border);
+  box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.08);
+  padding-bottom: env(safe-area-inset-bottom);
 }
-.syncbar.visible { opacity: 1; }
-.syncbar-fill {
-  position: absolute; top: 0; bottom: 0; width: 30%;
-  background: var(--accent); border-radius: 2px;
-  animation: syncbar-slide 1.2s ease-in-out infinite;
+.sync-banner-body {
+  max-width: 1280px; margin: 0 auto; padding: 10px 20px;
+  display: flex; align-items: center; gap: 10px; font-size: 13px;
 }
-@keyframes syncbar-slide {
-  0% { left: -30%; }
-  100% { left: 100%; }
+.sync-banner-spinner {
+  flex: none; width: 16px; height: 16px; border: 2px solid var(--border-strong);
+  border-top-color: var(--accent); border-radius: 50%; animation: button-spin 0.7s linear infinite;
+}
+.sync-banner-title { font-weight: 600; }
+.sync-banner-count { margin-inline-start: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sync-banner-bar { height: 3px; overflow: hidden; background: var(--border); }
+.sync-banner-bar-fill {
+  height: 100%; width: 35%; background: var(--accent);
+  animation: sync-sweep 1.4s ease-in-out infinite;
+}
+@keyframes sync-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(286%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-banner-bar-fill { width: 100%; }
 }
 
 #Head {
@@ -96,7 +111,6 @@
 .tab-audit { margin-inline-start: auto; font-weight: 500; color: var(--border-strong); }
 .tab-audit:hover { color: var(--muted); }
 .tab-audit.active { background: var(--surface2); color: var(--muted); }
-.syncnote { font-size: 12px; color: var(--muted); font-style: italic; }
 
 @media (max-width: 719px) {
   .head-inner { flex-wrap: wrap; padding-right: 80px; }

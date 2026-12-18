@@ -4,21 +4,11 @@
     constructor() {
       this.active = "popular";
       this.search_text = "";
-      this.handleMenuClick = this.handleMenuClick.bind(this);
       this.handleSearchInput = this.handleSearchInput.bind(this);
       this.handleSearchKeydown = this.handleSearchKeydown.bind(this);
       this.handleSearchClear = this.handleSearchClear.bind(this);
       this.handleAdultClick = this.handleAdultClick.bind(this);
       this.render = this.render.bind(this);
-    }
-
-    handleMenuClick(e) {
-      this.active = e.currentTarget.attributes.name.value;
-      if (Page.site_lists.loaded) {
-        Page.site_lists.distribute();
-      }
-      Page.projector.scheduleRender();
-      return false;
     }
 
     setSearch(text, mode) {
@@ -85,16 +75,25 @@
         "aria-hidden": "true", "focusable": "false"}, parts);
     }
 
-    renderSyncbar() {
-      return h("div.syncbar", {classes: {visible: !!Page.sync_visible}},
-        h("div.syncbar-fill")
-      );
+    renderSyncBanner() {
+      if (!Page.site_lists.isLoading()) return null;
+      var counts = [];
+      if (Page.sync_visible && Page.sync_files) counts.push(_n(Page.sync_files, "{n} file", "{n} files"));
+      if (Page.sync_visible && Page.sync_peers) counts.push(_n(Page.sync_peers, "{n} peer", "{n} peers"));
+      return h("div.sync-banner", {role: "status"}, [
+        h("div.sync-banner-bar", h("div.sync-banner-bar-fill")),
+        h("div.sync-banner-body", [
+          h("span.sync-banner-spinner", {"aria-hidden": "true"}),
+          h("span.sync-banner-title", _("Loading listings…")),
+          h("span.sync-banner-count", {"aria-live": "off"}, counts.join(" · "))
+        ])
+      ]);
     }
 
     render() {
       var hiding_adult = Page.site_lists ? Page.site_lists.hide_adult : true;
       return h("div#Head", [
-        this.renderSyncbar(),
+        this.renderSyncBanner(),
         h("div.head-inner", [
           h("a.logo", {href: "?Home", onclick: Page.handleLinkClick}, [
             h("img", {"src": "img/logo.png", "width": 29, "height": 32, alt: "Epix"}),
@@ -117,11 +116,10 @@
             this.renderEyeIcon(hiding_adult))
         ]),
         h("div.head-tabs", [
-          h("a.tab", {href: "#", name: "popular", classes: {active: this.active === "popular"}, onclick: this.handleMenuClick}, _("Popular")),
-          h("a.tab", {href: "#", name: "new", classes: {active: this.active === "new"}, onclick: this.handleMenuClick}, _("New")),
-          h("a.tab.tab-audit", {href: "#", name: "flagged", classes: {active: this.active === "flagged"},
-            onclick: this.handleMenuClick, title: _("Listings the community has reported or delisted, kept auditable")}, _("Flagged")),
-          Page.sync_visible ? h("span.syncnote", _("syncing…")) : null
+          h("a.tab", {href: "?Home", name: "popular", classes: {active: this.active === "popular"}, onclick: Page.handleLinkClick}, _("Popular")),
+          h("a.tab", {href: "?New", name: "new", classes: {active: this.active === "new"}, onclick: Page.handleLinkClick}, _("New")),
+          h("a.tab.tab-audit", {href: "?Flagged", name: "flagged", classes: {active: this.active === "flagged"},
+            onclick: Page.handleLinkClick, title: _("Listings the community has reported or delisted, kept auditable")}, _("Flagged"))
         ])
       ]);
     }

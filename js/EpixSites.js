@@ -16,6 +16,8 @@
 
       this.sync_visible = false;
       this.sync_hide_timer = null;
+      this.sync_files = 0;
+      this.sync_peers = 0;
 
       this.user = new User();
       this.on_site_info.then(() => {
@@ -27,9 +29,9 @@
       this.categories = [];
       this.subcats = {};
       this.on_site_info.then(() => {
-        var settings = this.site_info.content.settings;
-        this.languages = settings.languages;
-        this.categories = settings.categories;
+        var settings = this.site_info.content.settings || {};
+        this.languages = settings.languages || [];
+        this.categories = settings.categories || [];
         this.subcats = settings.subcats || {};
       });
 
@@ -102,6 +104,7 @@
       var parts = ("" + (this.params.url || "")).split(":");
       var page = parts[0];
       var param = parts.slice(1).join(":");
+      var previous = this.head.active;
       this.content = this.site_lists;
       if (page === "Category") {
         this.site_lists.setFilterCategory(parseInt(param));
@@ -112,14 +115,12 @@
         if (this.head.active === "flagged") this.head.active = "popular";
         this.head.search_text = param;
         this.site_lists.setSearch(param);
-      } else if (page === "Flagged") {
-        this.site_lists.setFilterCategory(null);
-        this.head.active = "flagged";
       } else {
+        this.head.active = page === "Flagged" ? "flagged" : page === "New" ? "new" : "popular";
         this.site_lists.setFilterCategory(null);
         this.clearSearch();
-        if (this.head.active === "flagged") this.head.active = "popular";
       }
+      if (previous !== this.head.active && this.site_lists.loaded) this.site_lists.distribute();
       Page.projector.scheduleRender();
       this.log("Route", page, param);
     }
@@ -210,6 +211,8 @@
 
     onCloseWebsocket() {
       super.onCloseWebsocket();
+      // A reply lost with this connection must not block the next refresh.
+      if (this.site_lists) this.site_lists.cancelUpdate();
       if (window.RemovalPolicy) RemovalPolicy.resetAliases();
     }
 
@@ -248,12 +251,15 @@
       var params = message.params;
       if (cmd === "setSiteInfo") {
         this.setSiteInfo(params);
+      } else if (cmd === "setServerInfo") {
+        this.setServerInfo(params);
       } else if (cmd === "wrapperPopState") {
         this.log("wrapperPopState", params);
         if (params.state) {
           if (!params.state.url) {
             params.state.url = params.href.replace(/.*\?/, "");
           }
+          this.history_state = params.state;
           this.on_loaded.resolved = false;
           document.body.classList.remove("loaded");
           this.armLoaded();
@@ -265,50 +271,75 @@
       }
     }
 
-    // First-load sync affordance. Show while the node is still pulling files,
-    // hide only after the busy signal stays quiet for a beat: transient
-    // tasks-zero events replayed through a stale RateLimit (the DeFlix
-    // loading-bar flicker) must not blink the bar.
+    // User files can start arriving after the root download reports zero tasks.
+    // Allow a longer gap while connecting than between batches of files.
     updateSyncState(site_info) {
+      var event = site_info.event || [];
+      var userFile = (event[0] === "file_added" || event[0] === "file_done") &&
+        typeof event[1] === "string" && event[1].startsWith("data/users/");
       var busy = (site_info.tasks || 0) > 0 || (site_info.bad_files || 0) > 0;
-      if (busy) {
-        if (this.sync_hide_timer) {
-          clearTimeout(this.sync_hide_timer);
-          this.sync_hide_timer = null;
-        }
-        if (!this.sync_visible) {
-          this.sync_visible = true;
-          this.projector.scheduleRender();
-        }
-      } else if (this.sync_visible && !this.sync_hide_timer) {
-        this.sync_hide_timer = setTimeout(() => {
-          this.sync_hide_timer = null;
-          this.sync_visible = false;
-          this.projector.scheduleRender();
-        }, 800);
+      if (!this.sync_visible) this.sync_files = 0;
+      if (userFile && event[0] === "file_done") this.sync_files++;
+      if (busy || userFile) this.sync_visible = true;
+      if (!this.sync_visible) return;
+      this.sync_peers = site_info.peers_serving || site_info.peers || 0;
+      if (busy || userFile) {
+        clearTimeout(this.sync_hide_timer);
+        this.sync_hide_timer = null;
       }
+      if (busy || this.sync_hide_timer) return;
+      this.sync_hide_timer = setTimeout(() => {
+        this.sync_hide_timer = null;
+        this.sync_visible = false;
+        // The last file notice can precede its database rows.
+        if (this.on_local_storage.resolved) this.site_lists.scheduleUpdate();
+        this.projector.scheduleRender();
+      }, userFile && event[0] === "file_added" ? 30000 : 1500);
     }
 
     setSiteInfo(site_info) {
-      this.site_info = site_info;
-      if (window.RemovalPolicy) {
-        RemovalPolicy.configure(site_info).then(() => {
-          this.site_lists.update();
-          this.projector.scheduleRender();
-        }, () => {
-          this.site_lists.update();
-          this.projector.scheduleRender();
-        });
-      }
-      this.on_site_info.resolve();
+      if (!site_info || site_info.error) return;
       this.updateSyncState(site_info);
-      this.site_lists.onSiteInfo(site_info);
+      // A progress event can omit the entire content summary. It must neither
+      // initialize the directory nor erase settings while storage is loading.
+      var first = !this.site_info;
+      if (!site_info.content || site_info.content.address === undefined) {
+        if (first) return;
+        site_info = Object.assign({}, site_info, {content: this.site_info.content});
+      }
+      this.site_info = site_info;
+      var policyChanged = false;
+      if (window.RemovalPolicy) {
+        var previous = RemovalPolicy.ready();
+        policyChanged = RemovalPolicy.configure(site_info) !== previous;
+      }
+      // Startup already queries once preferences arrive. Each query waits
+      // for the current policy before projecting any rows.
+      if (first) {
+        this.on_site_info.resolve();
+      } else if (this.on_local_storage.resolved) {
+        if (policyChanged) {
+          this.site_lists.loaded = false;
+          this.site_lists.update();
+        } else {
+          this.site_lists.onSiteInfo(site_info);
+        }
+      }
       this.user.onSiteInfo(site_info);
       this.projector.scheduleRender();
     }
 
     setServerInfo(server_info) {
+      // When the node re-indexes previously unverified authors it sends
+      // server info, even if no additional files were downloaded.
+      var before = this.server_info && this.server_info.xid_trust;
+      var after = server_info && server_info.xid_trust;
       this.server_info = server_info;
+      if (before && after && this.on_local_storage.resolved &&
+          ((before.state !== "anchored" && after.state === "anchored") ||
+            after.deferred_xites < before.deferred_xites)) {
+        this.site_lists.scheduleUpdate();
+      }
       this.projector.scheduleRender();
     }
 

@@ -15,7 +15,7 @@ Search and discover xites on [EpixNet](https://epixnet.io). A decentralized dire
 - Every card names its submitter ("Submitted by name.epix"): listings are public, signed records tied to a paid xId
 - Stars weighted by identity: only chain-registered name.epix identities carry vote weight
 - Editor moderation via signed tombstones (the EpixTalk signers pattern), no site-key pasting
-- Sync progress bar on first load
+- A loading footer tracks user files and peers while the directory fills in
 - Responsive masonry layout, light and dark themes, Epix design system
 
 ## Trust model (phase 1)
@@ -36,11 +36,11 @@ epix1searchd8hcnyfacvklmszzxwx9ptnf5rde04xf/
 │   └── all.css            # bundled stylesheet (concatenation of the above)
 ├── js/
 │   ├── EpixSites.js       # Main app (extends EpixFrame): routes, sync state
-│   ├── Head.js            # Logo, search box, safe toggle, tabs, sync bar
+│   ├── Head.js            # Logo, search box, safe toggle, tabs, sync footer
 │   ├── Site.js            # Site card: chips, rating votes, reports, evidence
 │   ├── SiteAdd.js         # Submit form with required content rating
 │   ├── SiteList.js        # Category section
-│   ├── SiteLists.js       # Data pipeline: 4 queries -> trust pass -> views
+│   ├── SiteLists.js       # Data pipeline: 5 queries -> trust pass -> views
 │   ├── User.js            # xId cert, signed-CRDT records, votes/reports/vouches
 │   ├── lib/               # Maquette, EpixFrame, anime
 │   └── utils/             # Trust (the deterministic pass), Form, Text, Time, Menu, ...
@@ -51,6 +51,15 @@ epix1searchd8hcnyfacvklmszzxwx9ptnf5rde04xf/
 ```
 
 ## Data
+
+Popular shows all categories subject to your language and content filters.
+New shows listings from the last 30 days. Selecting a tab clears the current
+category and search. A successful submission returns to Popular.
+
+On a fresh node, listings can arrive in batches as the node verifies each
+author's files. The footer counts downloaded files and peers. The page checks
+for new rows once more when transfers settle and when the node restores
+previously deferred authors.
 
 Per-user signed-CRDT merge files (epix-orset-1) under `data/users/<dir>/`:
 

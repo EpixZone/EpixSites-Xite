@@ -19,8 +19,12 @@
       this.claims = {};
       this.flagged_count = 0;
       this.removals = [];
-      this.policy_unavailable = true;
+      this.policy_unavailable = false;
       this.need_update = false;
+      this.updating = false;
+      this.update_timer = null;
+      this.update_generation = 0;
+      this.retry_delay = 0;
       this.loaded = false;
       this.num_total = null;
       this.filter_category = null;
@@ -44,7 +48,7 @@
           if (Page.local_storage.hide_adult !== undefined) {
             this.hide_adult = Page.local_storage.hide_adult;
           }
-          var categories = Page.site_info.content.settings.categories;
+          var categories = Page.categories;
           for (var i = 0; i < categories.length; i++) {
             var id = categories[i][0];
             var title = categories[i][1];
@@ -69,24 +73,64 @@
       window.onresize();
     }
 
-    // Load the four result sets and run the shared deterministic trust pass.
+    isLoading() {
+      return !this.loaded || (!this.policy_unavailable && !!(Page.sync_visible || this.updating || this.update_timer));
+    }
+
+    // Coalesce file bursts. A notice during a read needs one follow-up,
+    // without repeatedly cancelling the only read that can show progress.
+    scheduleUpdate() {
+      if (this.updating) {
+        this.need_update = true;
+      } else if (!this.update_timer) {
+        this.update_timer = setTimeout(this.update, 350);
+      }
+    }
+
+    cancelUpdate() {
+      this.update_generation++;
+      clearTimeout(this.update_timer);
+      clearTimeout(this.aliasTimer);
+      this.update_timer = null;
+      this.need_update = false;
+      this.updating = false;
+    }
+
+    // Load the five result sets and run the shared deterministic trust pass.
     // All ordering, filtering, and state logic happens client-side over these
     // rows, so search and browse stay consistent with the trust states.
     update() {
-      clearTimeout(this.aliasTimer);
-      var generation = this.update_generation = (this.update_generation || 0) + 1;
+      this.cancelUpdate();
+      this.updating = true;
+      var generation = this.update_generation;
       var results = {};
       var pending = 5;
       var done = () => {
         pending--;
-        if (pending > 0) return;
+        if (pending > 0 || generation !== this.update_generation) return;
+        // A database rebuild can temporarily fail any of these queries.
+        // Never replace verified results with incomplete votes or claims.
+        if (!Object.values(results).every(Array.isArray)) {
+          this.updating = false;
+          this.retry_delay = Math.min(30000, (this.retry_delay || 500) * 2);
+          this.update_timer = setTimeout(this.update, this.retry_delay);
+          Page.projector.scheduleRender();
+          return;
+        }
+        this.retry_delay = 0;
         // Ownership claims carry a signature by the claimed xite's own key.
         // Verifying is a websocket round trip, so it happens once per
         // signature here, before the deterministic pass consumes the result.
-        Claim.verifyAll(results.claims || [], () => {
-          var apply = () => { if (generation === this.update_generation) this.applyResults(results); };
-          if (!window.RemovalPolicy || generation !== this.update_generation) return apply();
-          var addresses = (Array.isArray(results.sites) ? results.sites : []).map(row => row.address);
+        Claim.verifyAll(results.claims, () => {
+          if (generation !== this.update_generation) return;
+          var apply = () => {
+            if (generation !== this.update_generation) return;
+            this.updating = false;
+            this.applyResults(results);
+            if (this.need_update) this.scheduleUpdate();
+          };
+          if (!window.RemovalPolicy) return apply();
+          var addresses = results.sites.map(row => row.address);
           var refreshNames = () => RemovalPolicy.prepare(addresses).then(delay => {
             if (generation !== this.update_generation) return;
             apply();
@@ -445,7 +489,7 @@
           h("div.skeleton-line.w40")
         ]));
       }
-      return h("div.sitelist", h("div.sites", cards));
+      return h("div.sites.sites-flat", {"aria-hidden": "true"}, cards);
     }
 
     renderFlagged() {
@@ -473,38 +517,50 @@
     }
 
     handlePolicyRetry() {
-      // Without a configuration there is nothing to refresh: only a fresh
-      // site info can bring it back (setSiteInfo configures, then updates).
-      if (window.RemovalPolicy && !RemovalPolicy.config) {
-        Page.cmd("siteInfo", {}, (site_info) => Page.setSiteInfo(site_info));
+      if (!window.RemovalPolicy) {
+        Page.cmd("wrapperReload", []);
         return false;
       }
-      if (window.RemovalPolicy) RemovalPolicy.refresh().then(this.update, this.update);
+      this.loaded = false;
+      Page.projector.scheduleRender();
+      // Without a configuration there is nothing to refresh: only a fresh
+      // site info can bring it back (setSiteInfo configures, then updates).
+      if (!RemovalPolicy.config) {
+        var retryFailed = () => {
+          this.loaded = true;
+          Page.projector.scheduleRender();
+        };
+        RemovalPolicy.request("siteInfo", {}).then((site_info) => {
+          if (!site_info || !site_info.content) return retryFailed();
+          Page.setSiteInfo(site_info);
+        }, retryFailed);
+        return false;
+      }
+      RemovalPolicy.refresh().then(this.update, this.update);
       return false;
     }
 
     render() {
-      if (this.need_update) {
-        this.need_update = false;
-        this.update();
+      var loading = this.isLoading();
+      var props = {classes: {"state-siteadd": this.state === "siteadd"}, "aria-busy": String(loading)};
+      if (!this.loaded || (loading && !this.num_total && !this.removals.length && !this.state)) {
+        return h("div#SiteLists", props, this.renderSkeleton());
       }
-
-      var mode;
-      if (Page.head.active === "flagged") {
-        mode = "flagged";
-      } else if (this.search_text) {
-        mode = "search";
-      } else {
-        mode = "browse";
+      if (this.policy_unavailable) {
+        return h("div#SiteLists", props,
+          h("div.removal-unavailable", {role: "status"}, [
+            _("Listings are hidden because the removal policy could not be verified."),
+            h("button.button.button-small", {type: "button", onclick: this.handlePolicyRetry}, _("Retry verification"))
+          ]),
+          Page.head.active === "flagged" && this.removals.length ? this.renderFlagged() : null
+        );
       }
 
       var i = 0;
       var body;
-      if (!this.loaded) {
-        body = this.renderSkeleton();
-      } else if (mode === "flagged") {
+      if (Page.head.active === "flagged") {
         body = this.renderFlagged();
-      } else if (mode === "search") {
+      } else if (this.search_text) {
         body = this.renderSearch();
       } else {
         var any = false;
@@ -536,12 +592,8 @@
         }
       }
 
-      return h("div#SiteLists", {classes: {"state-siteadd": this.state === "siteadd"}},
-        this.loaded ? this.renderToolbar() : null,
-        this.policy_unavailable ? h("div.removal-unavailable", {role: "status"}, [
-          SiteRemoval.message(null),
-          h("button", {type: "button", onclick: this.handlePolicyRetry}, _("Retry verification"))
-        ]) : null,
+      return h("div#SiteLists", props,
+        this.renderToolbar(),
         this.site_add.render(),
         body,
         h("div.clear", " ")
@@ -549,15 +601,10 @@
     }
 
     onSiteInfo(site_info) {
-      if (site_info.event) {
-        var action = site_info.event[0];
-        var inner_path = site_info.event[1];
-        if (action === "file_done" && ("" + inner_path).endsWith("json")) {
-          RateLimit(1000, () => {
-            this.need_update = true;
-            Page.projector.scheduleRender();
-          });
-        }
+      var event = site_info.event;
+      if (!event || event[0] === "updated" ||
+          (event[0] === "file_done" && ("" + event[1]).endsWith(".json"))) {
+        this.scheduleUpdate();
       }
     }
   }

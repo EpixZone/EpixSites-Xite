@@ -82,8 +82,8 @@
       Page.user.editRecord("sites", "site_" + site_id, fields, false, (res) => {
         if (res === "ok") {
           this.close();
-          Page.head.active = "new";
-          Page.setUrl("?Category:" + fields.category);
+          Page.setUrl("?Home");
+          Page.cmd("wrapperNotification", ["done", _("Xite submitted."), 3000]);
           setTimeout(() => {
             this.submitting = false;
             this.form.reset();
