@@ -703,9 +703,16 @@ input.text.invalid { border-color: var(--danger); }
 }
 .claim-target code {
   font-family: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 12px; white-space: nowrap;
+  font-size: 12px; overflow-wrap: anywhere;
 }
 
+.claim-packet {
+  width: 100%; min-height: 88px; padding: 10px 12px; resize: vertical;
+  font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace;
+  color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.claim-packet:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .claim-proof { display: flex; flex-direction: column; gap: 16px; }
 .claim-step { display: flex; gap: 12px; }
 .claim-step-num {

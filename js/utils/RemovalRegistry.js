@@ -102,25 +102,39 @@
   }
   function sha256(bytes) { return toHex(hashBytes(bytes)); }
 
-  // Same classic Bech32 epix + 20-byte address format as HubCommunity and
-  // the node. Uppercase is equivalent; mixed case and bad checksums fail.
+  // Xite addresses pair each payload width with its own checksum variant.
+  // Account fields use only the 20-byte Bech32 form.
+  function normalizeEpixAddress(value, allowHybrid) {
+    if (typeof value !== "string") return null;
+    value = value.trim();
+    if (value !== value.toLowerCase() && value !== value.toUpperCase()) return null;
+    value = value.toLowerCase();
+    var hybrid = value.length === 63 && allowHybrid;
+    if (!hybrid && value.length !== 43) return null;
+    if (!value.startsWith("epix1")) return null;
+    var alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    var expanded = [3, 3, 3, 3, 0, 5, 16, 9, 24];
+    for (var i = 5; i < value.length; i++) {
+      var word = alphabet.indexOf(value[i]);
+      if (word < 0) return null;
+      // Only one bit of the last data word belongs to the 32-byte payload.
+      if (hybrid && i === value.length - 7 && (word & 15)) return null;
+      expanded.push(word);
+    }
+    var check = 1;
+    var generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+    expanded.forEach(function(part) {
+      var top = check >>> 25;
+      check = ((check & 0x1ffffff) << 5) ^ part;
+      for (var bit = 0; bit < 5; bit++) if ((top >>> bit) & 1) check ^= generators[bit];
+    });
+    return check === (hybrid ? 0x2bc830a3 : 1) ? value : null;
+  }
+
   function normalizeAddress(value) {
     if (typeof value !== "string") return null;
     value = value.trim();
-    if (/^epix1/i.test(value)) {
-      if (value !== value.toLowerCase() && value !== value.toUpperCase()) return null;
-      value = value.toLowerCase();
-      if (!/^epix1[023456789acdefghjklmnpqrstuvwxyz]{38}$/.test(value)) return null;
-      var alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l", expanded = [3,3,3,3,0,5,16,9,24];
-      for (var i = 5; i < value.length; i++) expanded.push(alphabet.indexOf(value[i]));
-      var check = 1, generators = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3];
-      expanded.forEach(function(part) {
-        var top = check >>> 25;
-        check = ((check & 0x1ffffff) << 5) ^ part;
-        for (var bit = 0; bit < 5; bit++) if ((top >>> bit) & 1) check ^= generators[bit];
-      });
-      return check === 1 ? value : null;
-    }
+    if (/^epix1/i.test(value)) return normalizeEpixAddress(value, true);
     // Legacy ZeroNet addresses are version-0 Base58Check, not case-folded.
     if (!/^1[1-9A-HJ-NP-Za-km-z]{25,34}$/.test(value)) return null;
     var digits = [0], base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";

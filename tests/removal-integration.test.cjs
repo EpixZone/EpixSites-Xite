@@ -1,4 +1,5 @@
 const test = require('node:test');
+const {HYBRID} = require("./xite-addresses.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -576,4 +577,30 @@ test('the New tab lists only what was published in the last 30 days', () => {
   h.context.Page.head.active = 'popular';
   h.lists.distribute();
   assert.deepEqual(listed().sort(), [1, 2, 3]);
+});
+
+test('an alias uses its current canonical publisher for claiming and applying ownership', () => {
+  const h = harness();
+  let address = HYBRID;
+  h.context.RemovalRegistry = require('../js/utils/RemovalRegistry.js');
+  h.policy.check = value => ({status: 'allowed', canonicalAddress: value === 'books.epix' ? address : value});
+  h.policy.guard = (value, cb) => cb(h.policy.check(value));
+  let form;
+  h.context.Page.setFormEdit = instance => { form = instance; };
+  new h.context.Site(row('books.epix')).handleClaimClick();
+  assert.equal(form.address, HYBRID);
+  const claim = {target_address: HYBRID, claimant_dir: 'other.epix', owner_sign: '{"proof":{}}', title: 'Publisher title'};
+  h.context.Page.cmd = (name, args, cb) => {
+    assert.equal(name, 'hybridVerifyPublisher');
+    assert.equal(args.address, HYBRID);
+    cb(true);
+  };
+  h.context.Claim.verifyAll([claim], () => {});
+  const data = {sites: [row('books.epix')], claims: [claim]};
+  h.lists.applyResults(data);
+  assert.equal(h.lists.rows[0].title, 'Publisher title');
+  address = B;
+  h.lists.applyResults(data);
+  assert.equal(h.lists.rows[0].title, 'SECRET TITLE');
+  assert.equal(h.lists.rows[0].claimed_by, undefined);
 });

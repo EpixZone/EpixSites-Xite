@@ -40,7 +40,7 @@
     }
     var match = community[key(address)];
     if (match) return match;
-    return result && result.status === "allowed" ? {status: "allowed"} : {
+    return result && result.status === "allowed" ? {status: "allowed", canonicalAddress: result.canonicalAddress} : {
       status: "verification_unavailable", error: result && result.error === "unresolved_address" ? "unresolved_address" : "verification_unavailable"
     };
   }

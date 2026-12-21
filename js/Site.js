@@ -217,7 +217,7 @@
       this.withCert(() => {
         SiteRemoval.guard(this.row.address, (decision) => {
           if (decision.status !== "allowed") { SiteRemoval.notify(decision); return; }
-          Page.setFormEdit(new ClaimForm(this));
+          Page.setFormEdit(new ClaimForm(this, decision.canonicalAddress));
         });
       });
       return false;

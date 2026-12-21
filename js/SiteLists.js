@@ -207,7 +207,8 @@
       // Verified ownership claims, by claimed address.
       this.claims = Claim.resolve(results.claims || []);
       for (var i = 0; i < raw.length; i++) {
-        var row = raw[i];
+        // Re-resolving an alias must not retain the previous owner's fields.
+        var row = Object.assign({}, raw[i]);
         row.uri = row.directory + "_" + row.site_id;
         // Older listings and edits stored the address as typed ("epix1.../",
         // "epix1.../?"). Check, claim and open them as the xite they name.
@@ -217,7 +218,7 @@
         // The owner's description wins over the submitter's, but the listing
         // keeps its original identity so its votes, reports and stars carry
         // over: claiming a xite must never reset what the community said.
-        var claim = this.claims[("" + row.address).toLowerCase()];
+        var claim = this.claims[SiteRemoval.check(row.address).canonicalAddress || row.address];
         if (claim) Claim.apply(row, claim);
         // A date beyond plausible clock skew is untrusted: clamping it forward
         // would keep it at the top of New forever, so sort it to the bottom.

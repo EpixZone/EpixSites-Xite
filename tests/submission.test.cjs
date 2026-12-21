@@ -169,7 +169,7 @@ test('a saved claim can retry publication without asking for another signature',
   const {page, replies, calls, context} = harness();
   const claim = new context.ClaimForm({row: listing});
   page.user.my_claims[listing.address] = true;
-  page.site_lists.claims[listing.address] = {owner_sign: 'proof'};
+  page.site_lists.claims[listing.address] = {owner_sign: 'proof', claimant_dir: identity.xid_directory};
   replies.sitePublish = (_, cb) => cb({error: 'offline'});
   claim.handleSubmit();
   assert.equal(claim.hidden, false);

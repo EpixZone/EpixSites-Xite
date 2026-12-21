@@ -22,7 +22,7 @@ Keep the private decision file outside the checkout and outside every published 
 
 Allowed removal reasons are `malware`, `abuse`, `scam`, and `policy`. No free-text notes, evidence, titles, links, or additional fields are accepted. To reverse an existing decision, use the same address with `"action":"reinstate"` and `"reasonCode":"reinstated"`. Unknown targets cannot be reinstated. Repeated decisions increment the target revision and create a new opaque decision ID. Every prior target remains in the complete snapshot with its latest decision; old revisions are replaced. Do not delete a target to reinstate it.
 
-Resolve aliases and names through the application or node before preparing input, and use the verified canonical address. The publisher does not resolve names or accept URLs or paths. Epix Bech32 checksums are checked and uppercase addresses normalize to lowercase. Legacy Base58Check targets are validated without changing their case. Changing a listing ID or submitting an alias for the same resolved address produces the same address key. A copy under a new address is a different target.
+Resolve aliases and names through the application or node before preparing input, and use the verified canonical address. The publisher does not resolve names or accept URLs or paths. It checks 43-character Bech32 and 63-character Bech32m Xite addresses and normalizes uppercase addresses to lowercase. Legacy Base58Check targets are validated without changing their case. Changing a listing ID or submitting an alias for the same resolved address produces the same address key. A copy under a new address is a different target.
 
 Another application adopting the same policy ID can reissue a hashed decision without receiving the original address:
 
