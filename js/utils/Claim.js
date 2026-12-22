@@ -1,81 +1,91 @@
 (function() {
 
-  // Ownership claims.
-  //
-  // A xite address IS a public key, so the person holding that key can prove
-  // they own the listed xite: they sign a challenge with it, and every client
-  // checks the signature locally through the node's ecdsaVerify. No approval,
-  // no bot, no trust in the claimant.
-  //
-  // The challenge binds the directory, the claimed address, and the claiming
-  // identity, so a signature cannot be replayed for another claimant, another
-  // xite, or another directory.
-
+  // The challenge binds the directory, destination, and claiming identity.
+  // Legacy publishers return a signature. Native publishers return a JSON
+  // packet whose two signing keys are authenticated by the Xite address.
+  var PURPOSE = "epixsites-claim";
+  var MAX_PROOF = 16384;
   var CHALLENGE_VERSION = "v1";
 
   class Claim {
-    // The exact string an owner signs with their xite's private key.
+    constructor() {
+      this.verified = new Map();
+      this.pending = new Map();
+    }
+
+    isNative(address) {
+      return address.length === 63 && RemovalRegistry.normalizeAddress(address) === address;
+    }
+
     challenge(target_address, claimant_dir) {
-      var directory = Page.site_info ? Page.site_info.address : "";
       return [
-        "epixsites-claim",
+        PURPOSE,
         CHALLENGE_VERSION,
-        directory,
-        ("" + target_address).toLowerCase(),
+        Page.site_info.address,
+        target_address,
         claimant_dir
       ].join(":");
     }
 
-    // What the owner runs on their own machine. The key is never an argument:
-    // a node that already holds this xite's key signs with it, and otherwise
-    // the command prompts for the key on stdin. Passing it on the command
-    // line would put it in shell history and expose it through `ps`.
-    signCommand(target_address, claimant_dir) {
-      var challenge = this.challenge(target_address, claimant_dir);
-      return "epix-server siteSignMessage " + target_address + " '" + challenge + "'";
+    signCommand(address, dir) {
+      if (!address || RemovalRegistry.normalizeAddress(address) !== address) return "";
+      var command = this.isNative(address)
+        ? "siteSignHybridMessage " + address + " " + PURPOSE
+        : "siteSignMessage " + address;
+      var message = this.challenge(address, dir).replace(/'/g, "'\\''");
+      return "epix-server " + command + " '" + message + "'";
     }
 
-    // ecdsaVerify is a websocket round trip, so results are cached by
-    // signature for the session: a claim's validity cannot change, and the
-    // listing refresh re-runs this on every file_done event.
-    constructor() {
-      this.verified = {};   // owner_sign -> true/false
-      this.pending = {};
+    verify(address, dir, signature, cb) {
+      if (!dir || !Page.site_info.address || typeof signature !== "string" ||
+          !signature || signature.length > MAX_PROOF || !address ||
+          RemovalRegistry.normalizeAddress(address) !== address) return cb(false);
+      var message = this.challenge(address, dir);
+      if (!this.isNative(address)) {
+        return Page.cmd("ecdsaVerify", [message, address, signature], cb);
+      }
+      var packet;
+      try { packet = JSON.parse(signature); } catch (_) { return cb(false); }
+      if (!packet || !packet.proof) return cb(false);
+      // Only the proof comes from the untrusted record. The node requires
+      // role publisher for this exact address. Never fall back to ECDSA.
+      return Page.cmd("hybridVerifyPublisher", {
+        address: address, purpose: PURPOSE, message: message, proof: packet.proof
+      }, cb);
+    }
+
+    // A valid proof copied to another directory must not inherit its verdict.
+    cacheKey(row) {
+      if (typeof row.owner_sign !== "string" || row.owner_sign.length > MAX_PROOF) return null;
+      return JSON.stringify([Page.site_info.address, row.target_address, row.claimant_dir, row.owner_sign]);
     }
 
     isVerified(row) {
-      return this.verified[row.owner_sign] === true;
+      return this.verified.get(this.cacheKey(row)) === true;
     }
 
-    // Verify every claim we have not seen before, then call back. Rows that
-    // fail verification are simply never applied.
-    verifyAll(rows, cb) {
-      var todo = [];
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i];
-        if (!row.owner_sign || !row.target_address || !row.claimant_dir) continue;
-        if (this.verified[row.owner_sign] !== undefined) continue;
-        if (this.pending[row.owner_sign]) continue;
-        this.pending[row.owner_sign] = true;
-        todo.push(row);
-      }
-      if (!todo.length) {
-        if (typeof cb === "function") cb();
+    verifyRow(row, done) {
+      var key = this.cacheKey(row);
+      if (!key || this.verified.has(key)) return done();
+      if (this.pending.has(key)) {
+        this.pending.get(key).push(done);
         return;
       }
-      var left = todo.length;
-      var done = () => {
-        left--;
-        if (left === 0 && typeof cb === "function") cb();
-      };
-      todo.forEach((row) => {
-        var challenge = this.challenge(row.target_address, row.claimant_dir);
-        Page.cmd("ecdsaVerify", [challenge, row.target_address, row.owner_sign], (ok) => {
-          this.verified[row.owner_sign] = ok === true;
-          delete this.pending[row.owner_sign];
-          done();
-        });
+      this.pending.set(key, [done]);
+      this.verify(row.target_address, row.claimant_dir, row.owner_sign, (ok) => {
+        if (typeof ok === "boolean") this.verified.set(key, ok);
+        var callbacks = this.pending.get(key);
+        this.pending.delete(key);
+        callbacks.forEach(callback => callback());
       });
+    }
+
+    verifyAll(rows, cb) {
+      var left = rows.length;
+      if (!left) return cb();
+      rows.forEach(row => this.verifyRow(row, () => {
+        if (--left === 0) cb();
+      }));
     }
 
     // The winning claim per address: verified only, latest clock wins, which
@@ -86,7 +96,7 @@
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i];
         if (!this.isVerified(row)) continue;
-        var address = ("" + row.target_address).toLowerCase();
+        var address = row.target_address;
         var current = by_address[address];
         if (!current || (row.date_added || 0) > (current.date_added || 0)) {
           by_address[address] = row;

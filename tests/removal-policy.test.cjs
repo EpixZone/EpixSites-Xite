@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const {HYBRID} = require("./xite-addresses.cjs");
 const Registry = require("../js/utils/RemovalRegistry.js");
 const Client = require("../js/utils/RemovalPolicy.js");
 
@@ -436,4 +437,47 @@ test("a site info event with an empty content keeps the loaded policy", async ()
   await client.configure({content: {address: AUTHORITY, settings: {}}});
   assert.equal(client.error, "invalid_policy");
   assert.equal(client.check(OTHER).status, "verification_unavailable");
+});
+
+test("native addresses, URLs, and verified aliases share a removal decision", async () => {
+  const data = snapshot();
+  const key = Registry.targetKey(POLICY, "address", HYBRID);
+  const blocked = Registry.buildSnapshot({policyId: POLICY, authority: AUTHORITY, sequence: 1,
+    issuedAt: NOW - 10, expiresAt: 0, records: [{...data.records[0], removedKey: key}]});
+  const {client, calls} = setup(blocked, {
+    resolveStatus({host}, cb) { cb(idleStatus(host)); },
+    xidResolveName(_, cb) { cb(domain([{record_type: 65280, value: HYBRID}])); }
+  });
+  await client.configure(info(blocked));
+  calls.length = 0;
+  for (const typed of [HYBRID, " " + HYBRID.toUpperCase() + "/ ", HYBRID + ".epix",
+    "epix://" + HYBRID + "/" + TARGET, "https://" + HYBRID + ".epix/" + OTHER,
+    "https://" + HYBRID + ".content.epix/index.html",
+    "http://127.0.0.1:42222/" + HYBRID + "/index.html",
+    "http://" + HYBRID + ".localhost:42222/?wrapper_nonce=abcd",
+    "https://gateway.example/" + HYBRID + "/?" + OTHER]) {
+    assert.equal(client.extract(typed), HYBRID, typed);
+    assert.equal(client.key(typed), key, typed);
+    assert.equal((await client.guard(typed)).status, "removed", typed);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await client.guard("https://deflix.epix/" + OTHER)).status, "removed");
+  assert.equal(client.key("deflix.epix"), key);
+  assert.deepEqual(calls.map(call => call.command), ["resolveStatus", "xidResolveName"]);
+});
+
+test("a hybrid typo cannot turn into a different page address or an alias", async () => {
+  const data = snapshot(), {client, calls} = setup(data);
+  await client.configure(info(data));
+  calls.length = 0;
+  const typo = HYBRID.slice(0, -1) + "q";
+  for (const input of [typo + "/index.html", "epix://" + typo + "/" + OTHER,
+    "https://" + typo + ".epix/" + OTHER, "http://localhost:42222/" + typo + "/" + OTHER,
+    "ftp://gateway.example/" + HYBRID, "http://localhost:42222/%ZZ/" + OTHER]) {
+    assert.equal(client.extract(input), null);
+    assert.equal((await client.guard(input)).error, "unresolved_address");
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(client.extract("https://" + OTHER + ".epix/" + HYBRID), OTHER);
+  assert.equal(client.extract("http://epix-" + OTHER + ".localhost:42222/"), OTHER);
 });

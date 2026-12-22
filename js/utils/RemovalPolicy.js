@@ -17,29 +17,33 @@
     value = value.trim().toLowerCase();
     return value.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(value) ? value : null;
   };
-  // People paste what their address bar shows: a trailing slash or query, a
-  // path inside the xite, or the whole local URL. The xite is the first path
-  // segment that is a canonical address, else the first that is a name.
-  // Every decision is made on this result and opening uses the same canonical
-  // address, so the leniency cannot open anything other than what was checked.
+  // Match EpixNet's address-shaped label rule before folding DNS names.
+  // A bad literal must never fall through to a name or a different page path.
+  var target = function(segment) {
+    var literal = /^(epix1[023456789acdefghjklmnpqrstuvwxyz]{20,})(?:\.content)?\.epix$/i.exec(segment);
+    if (literal) return Registry.normalizeAddress(literal[1]);
+    return Registry.normalizeAddress(segment) || hostName(segment);
+  };
+
+  // Native hosts identify the Xite. On a local node or HTTP gateway only
+  // the first path component identifies the destination, never the query.
   var extract = function(value) {
     if (typeof value !== "string" || value.length > 2048) return null;
-    var segments = value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/);
-    var name = null;
-    for (var i = 0; i < segments.length; i++) {
-      var address = Registry.normalizeAddress(segments[i]);
-      if (address) return address;
-      // EpixNet reserves address-shaped .epix labels for literal addresses.
-      // Check the original spelling before hostName folds its case.
-      var literal = /^(epix1[023456789acdefghjklmnpqrstuvwxyz]{20,})\.epix$/i.exec(segments[i]);
-      if (literal) {
-        address = Registry.normalizeAddress(literal[1]);
-        if (address) return address;
-        continue;
-      }
-      if (!name) name = hostName(segments[i]);
-    }
-    return name;
+    var input = value.trim().split(/[?#]/, 1)[0];
+    var scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(input);
+    if (scheme && !/^(https?|epix)$/i.test(scheme[1])) return null;
+    var parts = input.slice(scheme ? scheme[0].length : 0).split("/");
+    var host = parts[0].replace(/:\d+$/, "");
+    var direct = Registry.normalizeAddress(host);
+    if (direct) return direct;
+    if (/\.epix$/i.test(host) || /^epix1[^.]+$/i.test(host) ||
+        (scheme && /^epix$/i.test(scheme[1]))) return target(host);
+    var local = /^(?:epix-)?(epix1[a-z0-9]+)\.localhost$/i.exec(host);
+    if (local) return Registry.normalizeAddress(local[1]);
+    if (!parts[1]) return hostName(host);
+    try {
+      return target(decodeURIComponent(parts[1]));
+    } catch (_) { return null; }
   };
 
   // The checkpoint is an author-controlled part of the node-verified root

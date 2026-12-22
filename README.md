@@ -52,6 +52,26 @@ epix1searchd8hcnyfacvklmszzxwx9ptnf5rde04xf/
 
 ## Data
 
+### Listing a Xite and proving ownership
+
+Paste a 43-character legacy address, a 63-character hybrid address, a Xite URL
+or a verified name. The directory stores the full canonical address and
+checks the same address against its removal policy.
+
+Choose **I own this xite: claim it** and run the displayed command on the
+node that owns the Xite. A legacy Xite uses `siteSignMessage`. A native
+hybrid Xite uses `siteSignHybridMessage` with the purpose `epixsites-claim`.
+Paste the printed signature or the complete JSON proof into the form.
+Keep private keys on the publisher node.
+
+The directory checks both publisher signatures with
+[`hybridVerifyPublisher`](https://github.com/EpixZone/EpixNet/pull/888)
+for native Xites. The challenge binds the directory, Xite and claimant.
+Older nodes cannot verify these claims. They can still open allowed
+listings if they support the target address.
+
+### Browsing and contributing
+
 Popular shows all categories subject to your language and content filters.
 New shows listings from the last 30 days. Selecting a tab clears the current
 category and search. A successful submission returns to Popular.
@@ -77,6 +97,7 @@ Per-user signed-CRDT merge files (epix-orset-1) under `data/users/<dir>/`:
 - `stars.json` - star toggles
 - `ratings.json` - one classification vote per (user, listing), keyed, re-vote supersedes
 - `reports.json` - one report and one vouch per (user, listing), keyed
+- `claims.json` - one publisher proof and current listing details per (user, Xite)
 
 Records carry `target_dir` + `target_site_id` explicitly, so community judgments survive a submitter tombstoning their listing.
 

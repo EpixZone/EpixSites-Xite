@@ -6,10 +6,10 @@
   // verifies it before writing anything, and then lets the owner keep the
   // listing's description accurate.
   class ClaimForm {
-    constructor(site) {
+    constructor(site, canonicalAddress) {
       this.site = site;
       this.row = site.row;
-      this.address = ("" + this.row.address).toLowerCase();
+      this.address = canonicalAddress || this.row.address;
       this.removalTarget = this.address;
       this.hidden = false;
       this.checking = false;
@@ -37,7 +37,7 @@
     }
 
     isMine() {
-      return !!Page.user.my_claims[this.address];
+      return !!this.existingSignature();
     }
 
     handleInput(e) {
@@ -135,7 +135,7 @@
       }
       var signature = (this.data.signature || "").trim();
       if (!signature) {
-        this.error = _("Paste the signature produced by the command above.");
+        this.error = _("Paste the proof produced by the command above.");
         Page.projector.scheduleRender();
         return false;
       }
@@ -144,11 +144,18 @@
       Page.projector.scheduleRender();
 
       // Verify BEFORE writing: a rejected signature never becomes a record.
-      var challenge = Claim.challenge(this.address, Page.user.getUserDirectory());
-      Page.cmd("ecdsaVerify", [challenge, this.address, signature], (ok) => {
+      var dir = Page.user.getUserDirectory();
+      Claim.verify(this.address, dir, signature, (ok) => {
         this.checking = false;
+        if (dir !== Page.user.getUserDirectory() || !Page.site_info.cert_user_id) {
+          this.error = _("Your xID changed. Sign the challenge again for the current identity.");
+          Page.projector.scheduleRender();
+          return;
+        }
         if (ok !== true) {
-          this.error = _("That signature does not match this xite's address. Check that you signed the exact challenge with the xite's own private key.");
+          this.error = Claim.isNative(this.address)
+            ? _("Could not verify both publisher signatures. Check that your node supports hybrid claims and paste the complete JSON output.")
+            : _("That signature does not match this xite's address. Check that you signed the exact challenge with the xite's own private key.");
           Page.projector.scheduleRender();
           return;
         }
@@ -159,7 +166,7 @@
 
     existingSignature() {
       var claim = Page.site_lists.claims[this.address];
-      return claim ? claim.owner_sign : "";
+      return claim && claim.claimant_dir === Page.user.getUserDirectory() ? claim.owner_sign : "";
     }
 
     write(signature) {
@@ -209,17 +216,21 @@
       if (!dir) {
         return h("div.claim-proof", h("div.field-note", _("Connect your xId first: the challenge is bound to the identity that will manage this listing.")));
       }
+      var native = Claim.isNative(this.address);
+      var prompt = native ? _("Paste the complete JSON proof") : _("Paste the signature it prints");
       return h("div.claim-proof", {inert: this.checking || !!this.retryPublish}, [
         h("div.claim-step", [
           h("span.claim-step-num", "1"),
           h("div.claim-step-body", [
-            h("div.claim-step-title", _("Sign this challenge with the xite's private key")),
+            h("div.claim-step-title", native ? _("Sign with both publisher keys") : _("Sign this challenge with the xite's private key")),
             h("div.claim-code", [
               h("code", Claim.challenge(this.address, dir)),
               h("a.claim-copy", {href: "#Copy", "data-copy": "challenge", onclick: this.handleCopy},
                 this.copied === "challenge" ? _("copied") : _("copy"))
             ]),
-            h("div.field-note", _("Run this on the node that holds the key. It signs with the stored key, or asks you to paste one; either way the key never becomes a command argument, so it stays out of your shell history and out of this page:")),
+            h("div.field-note", native
+              ? _("Run this on the node that owns the Xite. The secp256k1 and ML-DSA-65 keys stay on that node.")
+              : _("Run this on the node that holds the key. Enter the key only at the node prompt if asked.")),
             h("div.claim-code.claim-code-cmd", [
               h("code", Claim.signCommand(this.address, dir)),
               h("a.claim-copy", {href: "#CopyCmd", "data-copy": "command", onclick: this.handleCopy},
@@ -230,9 +241,9 @@
         h("div.claim-step", [
           h("span.claim-step-num", "2"),
           h("div.claim-step-body", [
-            h("div.claim-step-title", _("Paste the signature it prints")),
-            h("input.text", {type: "text", name: "signature", value: this.data.signature,
-              placeholder: "e.g. HFzACm+9aUwOxCofwBGyBEC6...", oninput: this.handleInput,
+            h("label.claim-step-title", {for: "claim-proof"}, prompt),
+            h(native ? "textarea.claim-packet" : "input.text", {id: "claim-proof", name: "signature", value: this.data.signature,
+              placeholder: native ? _("JSON proof from the publisher node") : "e.g. HFzACm+9aUwOxCofwBGyBEC6...", oninput: this.handleInput,
               spellcheck: "false", autocomplete: "off"})
           ])
         ])

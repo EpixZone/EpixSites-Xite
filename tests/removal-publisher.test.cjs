@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const {HYBRID} = require("./xite-addresses.cjs");
 const Publisher = require("../scripts/removals.cjs");
 const Registry = require("../js/utils/RemovalRegistry.js");
 
@@ -193,4 +194,16 @@ test("publisher output identifies unsigned source metadata and never prints a ta
   output = "";
   assert.equal(Publisher.main(["verify"], f.root, sink), 0);
   assert.match(output, /sequence 2/);
+});
+
+test("a native directory can commit both address formats and reinstate a hybrid target", t => {
+  const f = fixture(t, HYBRID);
+  f.init();
+  f.apply([remove(TARGET), remove(HYBRID.toUpperCase())]);
+  assert.equal(Publisher.verify(f.root, {now: NOW + 60}).entryCount, 2);
+  f.apply([reinstate(HYBRID)]);
+  const row = f.snapshot().records.find(item => item.removedKey === Registry.targetKey(Publisher.DEFAULT_POLICY, "address", HYBRID));
+  assert.equal(row.authority, HYBRID);
+  assert.equal(row.action, "reinstate");
+  assert.equal(row.revision, 2);
 });

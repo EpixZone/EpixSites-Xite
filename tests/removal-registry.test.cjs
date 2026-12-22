@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const {HYBRID} = require("./xite-addresses.cjs");
 const vm = require("node:vm");
 const Registry = require("../js/utils/RemovalRegistry.js");
 
@@ -284,4 +285,20 @@ test("browser build works without Node globals or Web Crypto", () => {
   assert.equal(instance.checkTarget(addressTarget(TARGET), NOW).status, "removed");
   assert.equal(BrowserRegistry.sha256("abc"), Registry.sha256("abc"));
   assert.equal(BrowserRegistry.targetKey(POLICY, "address", TARGET), Registry.targetKey(POLICY, "address", TARGET));
+});
+
+test("native publisher addresses require Bech32m, 32 bytes and canonical padding", () => {
+  assert.equal(Registry.normalizeAddress(HYBRID), HYBRID);
+  assert.equal(Registry.normalizeAddress(HYBRID.toUpperCase()), HYBRID);
+  assert.equal(Registry.targetKey(POLICY, "address", HYBRID),
+    digest(fields(["epix-removal-v1", POLICY, "address", HYBRID])).toString("hex"));
+  for (const invalid of [
+    HYBRID.slice(0, -1) + "q", "E" + HYBRID.slice(1),
+    "epix1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpn3fll", // Bech32, 32 bytes
+    "epix1qyqszqgpqyqszqgpqyqszqgpqyqszqgpjyl809", // Bech32m, 20 bytes
+    "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adz3d79wfp" // Bech32m with nonzero padding
+  ]) {
+    assert.equal(Registry.normalizeAddress(invalid), null);
+    assert.throws(() => Registry.targetKey(POLICY, "address", invalid), /invalid_target/);
+  }
 });
