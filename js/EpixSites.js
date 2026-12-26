@@ -199,13 +199,22 @@
     onCloseWebsocket() {
       super.onCloseWebsocket();
       // A reply lost with this connection must not block the next refresh.
-      if (this.site_lists) this.site_lists.cancelUpdate();
+      this.socket = null;
+      if (this.site_lists) this.site_lists.pause();
       if (this.user) this.user.selecting = false;
       if (window.RemovalPolicy) RemovalPolicy.resetAliases();
     }
 
     onOpenWebsocket(e) {
+      // An open without a close also replaces the socket. Discard any
+      // automatic read until we have this connection's policy checkpoint.
+      const socket = this.socket = {};
+      if (this.site_lists.directoryWatch) {
+        this.site_lists.pause();
+        if (window.RemovalPolicy) RemovalPolicy.resetAliases();
+      }
       this.cmd("serverInfo", {}, (server_info) => {
+        if (socket !== this.socket) return;
         this.setServerInfo(server_info);
         // The node reports its UI language at the top level of serverInfo;
         // user_settings carries per-xite preferences and has no language key.
@@ -215,16 +224,15 @@
             (server_info.user_settings ? server_info.user_settings.language : null);
         }
         loadLanguage(lang, () => {
-          this.cmd("siteInfo", {}, (site_info) => {
-            this.setSiteInfo(site_info);
-          });
+          if (socket === this.socket) this.reloadSiteInfo();
         });
       });
     }
 
     reloadSiteInfo() {
+      const socket = this.socket;
       this.cmd("siteInfo", {}, (site_info) => {
-        this.setSiteInfo(site_info);
+        if (socket === this.socket) this.setSiteInfo(site_info);
       });
     }
 
@@ -301,7 +309,8 @@
       // A progress event can omit the entire content summary. It must neither
       // initialize the directory nor erase settings while storage is loading.
       var first = !this.site_info;
-      if (!site_info.content || site_info.content.address === undefined) {
+      const snapshot = site_info.content && site_info.content.address !== undefined;
+      if (!snapshot) {
         if (first) return;
         site_info = Object.assign({}, site_info, {
           address: site_info.address || this.site_info.address,
@@ -316,15 +325,13 @@
       }
       // Startup already queries once preferences arrive. Each query waits
       // for the current policy before projecting any rows.
+      const resume = snapshot && this.site_lists.paused;
+      if (resume) this.site_lists.paused = false;
       if (first) {
         this.on_site_info.resolve();
-      } else if (this.on_local_storage.resolved) {
-        if (policyChanged) {
-          this.site_lists.loaded = false;
-          this.site_lists.update();
-        } else {
-          this.site_lists.onSiteInfo(site_info);
-        }
+      } else if (this.on_local_storage.resolved && (policyChanged || resume)) {
+        if (policyChanged) this.site_lists.loaded = false;
+        this.site_lists.update();
       }
       this.user.onSiteInfo(site_info);
       this.projector.scheduleRender();

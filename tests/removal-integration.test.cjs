@@ -13,6 +13,18 @@ const C = 'epix1searchd8hcnyfacvklmszzxwx9ptnf5rde04xf';
 const PolicyClient = require('../js/utils/RemovalPolicy.js');
 const key = address => crypto.createHash('sha256').update(String(address)).digest('hex');
 
+// Keep the bundled watch's dispatch, coalescing and reconnect behavior.
+// Only the wrapper reply and elapsed throttle interval are simulated.
+function attachFrame(page) {
+  const {EpixFrame} = require('../js/lib/epixframe.js');
+  const frame = new EpixFrame();
+  frame.log = () => {};
+  frame.cmd = (command, [sql], cb) => page.cmd(command, sql, cb);
+  page.watchDbQuery = (sql, render, options) =>
+    frame.watchDbQuery(sql, render, {...options, interval: 0});
+  return (cmd, params) => frame._onMessage({data: {cmd, params}});
+}
+
 function harness() {
   const calls = [];
   const decisions = new Map();
@@ -51,7 +63,7 @@ function harness() {
       // A contributor who already accepted the current community rules.
       local_storage: {community_rules_version: '2026-09-16'}, categories: [[1, 'Files']], head: {active: 'flagged'},
       cmd(command, params, cb) { calls.push({command, params}); if (cb) cb(command === 'recordSign' ? params[0] : 'ok'); },
-      user: {my_ratings: {}, starred: {}, my_reports: {}, my_vouches: {}, my_claims: {}, getUserDirectory: () => 'me.epix'},
+      user: {applyDirectory: noop, my_ratings: {}, starred: {}, my_reports: {}, my_vouches: {}, my_claims: {}, getUserDirectory: () => 'me.epix'},
       returnFalse: () => false
     },
     document: {createElement: () => { throw new Error('Unexpected navigation or copy'); }}
@@ -63,12 +75,13 @@ function harness() {
     'js/SiteAdd.js', 'js/SiteLists.js', 'js/ClaimForm.js', 'js/User.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, {filename: file});
   });
+  const send = attachFrame(context.Page);
   const lists = context.Page.site_lists = new context.SiteLists();
   lists.site_add.render = () => null;
   function apply(rows, reports = []) {
     lists.applyResults({sites: rows, claims: [], ratings: [], reports, stars: []});
   }
-  return {context, policy, decisions, calls, lists, apply};
+  return {context, policy, decisions, calls, lists, apply, send};
 }
 
 function row(address = A, id = 1, extras = {}) {
@@ -183,28 +196,82 @@ test('a quiet directory retries a name without querying its listings again', asy
 });
 
 test('a burst of file events during a read leaves one follow-up for later listings', async () => {
-  const {context, lists} = harness();
-  const timers = [];
-  context.setTimeout = fn => timers.push(fn);
+  const {context, lists, send} = harness();
   let deliver, reads = 0;
   context.Page.cmd = (command, sql, cb) => {
     if (sql.includes('FROM site LEFT JOIN')) { reads++; deliver = cb; }
     else cb([]);
   };
   lists.update();
-  for (let i = 0; i < 20; i++) lists.onSiteInfo({event: ['file_done', 'data/users/a/sites.json']});
+  for (let i = 0; i < 20; i++) send('setSiteInfo', {event: ['file_done', 'data/users/a/sites.json']});
   assert.equal(reads, 1);
   deliver([row()]);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(lists.rows.length, 1);
-  assert.equal(timers.length, 1);
-  assert.equal(lists.isLoading(), true);
-  timers.shift()();
+  assert.equal(reads, 2, 'one follow-up runs after verification finishes');
   deliver([row(), row(B, 2)]);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 2);
   assert.equal(lists.rows.length, 2);
   assert.equal(lists.isLoading(), false);
+});
+
+test('unchanged listings still refresh reports and a lost socket cannot apply stale trust', async () => {
+  const {context, lists, send} = harness();
+  let reports = [], stall = false, release;
+  context.Page.cmd = (_, sql, cb) => {
+    if (sql.includes('FROM site LEFT JOIN')) return cb([row()]);
+    if (sql.includes('FROM site_report')) {
+      if (stall) { release = cb; return; }
+      return cb(reports);
+    }
+    cb([]);
+  };
+  const verified = [];
+  lists.applyResults = results => verified.push(results.reports);
+  lists.update();
+  await new Promise(done => setImmediate(done));
+  reports = [{reason: 'changed'}];
+  send('setSiteInfo', {event: ['file_done', 'data/users/a/sites.json']});
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(verified, [[], reports]);
+  stall = true;
+  send('setSiteInfo', {event: ['site_done']});
+  send('wrapperClosedWebsocket');
+  stall = false;
+  reports = [];
+  send('wrapperOpenedWebsocket');
+  await new Promise(done => setImmediate(done));
+  release([{reason: 'old socket'}]);
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(verified, [[], [{reason: 'changed'}], []]);
+});
+
+test('personal controls use only records from the current identity in each batch', () => {
+  const {context} = harness();
+  const user = context.Page.user = new context.User();
+  context.Page.site_info.xid_directory = 'me.epix';
+  const target = {target_dir: 'author.epix', target_site_id: 1};
+  const uri = 'author.epix_1';
+  const data = {
+    stars: [{starrer: 'me.epix', site_uri: uri}],
+    ratings: [{...target, voter: 'me.epix', label: 'g'}, {...target, voter: 'other.epix', label: 'a'}],
+    claims: [{target_address: B, claimant_dir: 'other.epix'}],
+    reports: [{...target, author: 'other.epix', reason: 'spam'}, {...target, author: 'me.epix', kind: 'vouch'}]
+  };
+  user.applyDirectory(data);
+  assert.equal(user.starred[uri], true);
+  assert.equal(user.my_ratings[uri], 'g');
+  assert.equal(user.my_reports[uri], undefined);
+  assert.equal(user.my_vouches[uri], true);
+  assert.equal(user.my_claims[B], undefined);
+  context.Page.site_info.xid_directory = 'other.epix';
+  user.applyDirectory(data);
+  assert.equal(user.starred[uri], undefined);
+  assert.equal(user.my_ratings[uri], 'a');
+  assert.equal(user.my_reports[uri], 'spam');
+  assert.equal(user.my_vouches[uri], undefined);
+  assert.equal(user.my_claims[B], true);
 });
 
 test('a failed database read preserves the last complete results and retries', async () => {
@@ -217,6 +284,7 @@ test('a failed database read preserves the last complete results and retries', a
     cb(sql.includes('FROM site LEFT JOIN') ? [row(B, 2)] : []);
   };
   lists.update();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(lists.rows[0].address, A);
   assert.equal(lists.isLoading(), true);
   rebuilding = false;
@@ -430,11 +498,15 @@ test('closing the page websocket clears verified names and releases interrupted 
   const script = 'js/EpixSites.js';
   vm.runInContext(fs.readFileSync(path.join(root, script), 'utf8'), context, {filename: script});
   context.Page.site_lists = lists;
+  attachFrame(context.Page);
   context.Page.cmd = () => {};
   lists.update();
   assert.equal(lists.updating, true);
   context.Page.onCloseWebsocket();
   assert.equal(lists.updating, false);
+  assert.equal(lists.directoryWatch, null);
+  lists.update();
+  assert.equal(lists.directoryWatch, null, 'wait for the next site snapshot before resubscribing');
   assert.deepEqual(calls, ['closed', 'reset']);
 });
 
@@ -471,6 +543,7 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   ['js/utils/Deferred.js', 'js/Head.js', 'js/SiteList.js', 'js/EpixSites.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), c, {filename: file});
   });
+  attachFrame(c.Page);
   const lists = c.Page.site_lists;
   lists.site_add.render = () => null;
   assertLoading(lists);

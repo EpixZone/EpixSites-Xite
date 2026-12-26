@@ -69,7 +69,6 @@
           Page.user.starred[uri] = !starring;
         }
         Page.projector.scheduleRender();
-        Page.site_lists.update();
       });
       return false;
     }
@@ -105,7 +104,6 @@
           }
           Page.projector.scheduleRender();
         }
-        Page.site_lists.update();
       });
       return false;
     }
@@ -166,20 +164,20 @@
         if (my_report) {
           this.menu_actions.addItem(_("Withdraw my report"), () => {
             this.withCert(() => {
-              Page.user.report(this.row.directory, this.row.site_id, null, null, () => Page.site_lists.update());
+              Page.user.report(this.row.directory, this.row.site_id, null, null);
             });
           });
         }
         if (my_vouch) {
           this.menu_actions.addItem(_("Withdraw my vouch"), () => {
             this.withCert(() => {
-              Page.user.vouch(this.row.directory, this.row.site_id, false, () => Page.site_lists.update());
+              Page.user.vouch(this.row.directory, this.row.site_id, false);
             });
           });
         } else {
           this.menu_actions.addItem(_("Vouch: I checked, it's fine"), () => {
             this.withCert(() => {
-              Page.user.vouch(this.row.directory, this.row.site_id, true, () => Page.site_lists.update());
+              Page.user.vouch(this.row.directory, this.row.site_id, true);
             });
           });
         }
@@ -188,7 +186,7 @@
         this.menu_actions.addItem("---", null);
         this.menu_actions.addItem(_("Editor: remove listing"), () => {
           Page.cmd("wrapperConfirm", [_("Remove this listing with a signed moderation tombstone? This is for material that abuses or exploits a person; ordinary bad listings are handled by reports."), _("Remove")], () => {
-            Page.user.moderateDelete(this.row.directory, this.row.site_id, () => Page.site_lists.update());
+            Page.user.moderateDelete(this.row.directory, this.row.site_id);
           });
         });
       }
@@ -240,7 +238,6 @@
             if (res === "ok") {
               Page.cmd("wrapperNotification", ["done", _("Report filed. It is a public, signed record tied to your xId.")]);
             }
-            Page.site_lists.update();
           });
         });
       });
@@ -276,19 +273,13 @@
         "address": SiteRemoval.clean(data.address),
         "tags": data.tags,
         "rating": data.rating
-      }, false, (res) => {
-        Page.site_lists.update();
-        if (typeof cb === "function") cb(res);
-      });
+      }, false, cb);
     }
 
     deleteRow(cb) {
       // A delete is a signed tombstone of this site record, NOT a splice:
       // absence is not deletion on the network.
-      Page.user.editRecord("sites", "site_" + this.row.site_id, {}, true, (res) => {
-        Page.site_lists.update();
-        if (typeof cb === "function") cb(res);
-      });
+      Page.user.editRecord("sites", "site_" + this.row.site_id, {}, true, cb);
     }
 
     handleEditClick() {

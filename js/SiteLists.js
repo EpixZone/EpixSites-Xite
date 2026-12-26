@@ -120,80 +120,85 @@
       this.updating = false;
     }
 
-    // Load the five result sets and run the shared deterministic trust pass.
-    // All ordering, filtering, and state logic happens client-side over these
-    // rows, so search and browse stay consistent with the trust states.
+    pause() {
+      this.paused = true;
+      this.directoryWatch?.unsubscribe();
+      this.directoryWatch = null;
+      this.cancelUpdate();
+      Claim.cancelPending();
+    }
+
+    // Keep one watch for the directory, shared by search and every tab.
+    // Reports, stars and claims can change even if the listing rows do not.
     update() {
+      if (this.paused) return;
       this.cancelUpdate();
       this.updating = true;
-      var generation = this.update_generation;
-      var results = {};
-      var pending = 5;
-      var done = () => {
-        pending--;
-        if (pending > 0 || generation !== this.update_generation) return;
-        // A database rebuild can temporarily fail any of these queries.
-        // Never replace verified results with incomplete votes or claims.
-        if (!Object.values(results).every(Array.isArray)) {
-          this.updating = false;
-          this.retry_delay = Math.min(30000, (this.retry_delay || 500) * 2);
-          this.update_timer = setTimeout(this.update, this.retry_delay);
-          Page.projector.scheduleRender();
-          return;
-        }
-        this.retry_delay = 0;
-        // Ownership claims carry a signature by the claimed xite's own key.
-        // Verifying is a websocket round trip, so it happens once per
-        // signature here, before the deterministic pass consumes the result.
-        Claim.verifyAll(results.claims, () => {
-          if (generation !== this.update_generation) return;
-          var apply = () => {
-            if (generation !== this.update_generation) return;
-            this.updating = false;
-            this.applyResults(results);
-            if (this.need_update) this.scheduleUpdate();
-          };
-          if (!window.RemovalPolicy) return apply();
-          var addresses = results.sites.map(row => row.address);
-          var refreshNames = () => RemovalPolicy.prepare(addresses).then(delay => {
-            if (generation !== this.update_generation) return;
-            apply();
-            // The directory can stay open without receiving another file event.
-            if (delay) this.aliasTimer = setTimeout(refreshNames, delay);
-          }, apply);
-          refreshNames();
-        });
-      };
-
-      this.logStart("Sites");
-      Page.cmd("dbQuery", "SELECT site.*, json.directory AS directory, json.cert_user_id AS cert_user_id, site_stat.peers AS peers " +
+      if (this.directoryWatch) return this.directoryWatch.refresh();
+      this.directoryWatch = Page.watchDbQuery(
+        "SELECT site.*, json.directory AS directory, json.cert_user_id AS cert_user_id, site_stat.peers AS peers " +
         "FROM site LEFT JOIN json USING (json_id) " +
-        "LEFT JOIN site_stat ON (site_stat.site_uri = json.directory || '_' || site.site_id)", (res) => {
-        results.sites = res;
-        done();
-      });
-      Page.cmd("dbQuery", "SELECT site_rating.target_dir, site_rating.target_site_id, site_rating.label, json.directory AS voter " +
-        "FROM site_rating LEFT JOIN json USING (json_id)", (res) => {
-        results.ratings = res;
-        done();
-      });
-      Page.cmd("dbQuery", "SELECT site_report.kind, site_report.target_dir, site_report.target_site_id, site_report.reason, site_report.note, site_report.date_added, json.directory AS author " +
-        "FROM site_report LEFT JOIN json USING (json_id)", (res) => {
-        results.reports = res;
-        done();
-      });
-      Page.cmd("dbQuery", "SELECT site_star.site_uri, json.directory AS starrer " +
-        "FROM site_star LEFT JOIN json USING (json_id)", (res) => {
-        results.stars = res;
-        done();
-      });
-      // claimant_dir comes from the directory the record LIVES in, never from
-      // a field inside it: that is what binds an owner's signature to one
-      // identity and stops a valid claim being copied and edited elsewhere.
-      Page.cmd("dbQuery", "SELECT site_claim.*, json.directory AS claimant_dir " +
-        "FROM site_claim LEFT JOIN json USING (json_id)", (res) => {
-        results.claims = res;
-        done();
+        "LEFT JOIN site_stat ON (site_stat.site_uri = json.directory || '_' || site.site_id)",
+        (sites, isCurrent) => this.loadDirectory(sites, isCurrent),
+        {distinct: false, onError: () => {
+          Claim.cancelPending();
+          this.retryUpdate();
+        }}
+      );
+    }
+
+    retryUpdate() {
+      // Never replace verified results with incomplete votes or claims.
+      this.cancelUpdate();
+      this.retry_delay = Math.min(30000, (this.retry_delay || 500) * 2);
+      this.update_timer = setTimeout(this.update, this.retry_delay);
+      Page.projector.scheduleRender();
+    }
+
+    async loadDirectory(sites, isCurrent) {
+      this.cancelUpdate();
+      this.updating = true;
+      const generation = this.update_generation;
+      const current = () => isCurrent() && generation === this.update_generation;
+      this.logStart("Sites");
+      // Each batch must pass verification as a whole. Do not render separate
+      // watches as they arrive or mix a new listing with an older claim.
+      const read = sql => new Promise(resolve => Page.cmd("dbQuery", sql, resolve));
+      const [ratings, reports, stars, claims] = await Promise.all([
+        read("SELECT site_rating.target_dir, site_rating.target_site_id, site_rating.label, json.directory AS voter " +
+          "FROM site_rating LEFT JOIN json USING (json_id)"),
+        read("SELECT site_report.kind, site_report.target_dir, site_report.target_site_id, site_report.reason, site_report.note, site_report.date_added, json.directory AS author " +
+          "FROM site_report LEFT JOIN json USING (json_id)"),
+        read("SELECT site_star.site_uri, json.directory AS starrer " +
+          "FROM site_star LEFT JOIN json USING (json_id)"),
+        // The record's directory binds the signature to the claiming identity.
+        read("SELECT site_claim.*, json.directory AS claimant_dir " +
+          "FROM site_claim LEFT JOIN json USING (json_id)")
+      ]);
+      if (!current()) return;
+      const results = {sites, ratings, reports, stars, claims};
+      if (!Object.values(results).every(Array.isArray)) return this.retryUpdate();
+      await new Promise(resolve => Claim.verifyAll(claims, resolve));
+      if (!current()) return;
+      this.retry_delay = 0;
+      const addresses = sites.map(row => row.address);
+      const refreshNames = async () => {
+        if (!current()) return;
+        let delay;
+        if (window.RemovalPolicy) {
+          delay = await RemovalPolicy.prepare(addresses).catch(() => 0);
+          if (!current()) return;
+        }
+        this.updating = false;
+        Page.user.applyDirectory(results);
+        this.applyResults(results);
+        if (this.need_update) this.scheduleUpdate();
+        if (delay) this.aliasTimer = setTimeout(refreshNames, delay);
+      };
+      // Resolving many slow aliases can exceed the database watch timeout.
+      // The generation check also covers a later alias retry or reconnect.
+      refreshNames().catch(() => {
+        if (current()) this.retryUpdate();
       });
     }
 
@@ -696,14 +701,6 @@
         body,
         h("div.clear", " ")
       );
-    }
-
-    onSiteInfo(site_info) {
-      var event = site_info.event;
-      if (!event || event[0] === "updated" ||
-          (event[0] === "file_done" && ("" + event[1]).endsWith(".json"))) {
-        this.scheduleUpdate();
-      }
     }
   }
 
