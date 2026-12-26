@@ -64,6 +64,13 @@
       return this.verified.get(this.cacheKey(row)) === true;
     }
 
+    // The directory has abandoned this batch. Release its waiters without
+    // reporting completion or changing any confirmed verification result.
+    cancelPending() {
+      for (const callbacks of this.pending.values()) callbacks.length = 0;
+      this.pending.clear();
+    }
+
     verifyRow(row, done) {
       var key = this.cacheKey(row);
       if (!key || this.verified.has(key)) return done();
@@ -71,10 +78,12 @@
         this.pending.get(key).push(done);
         return;
       }
-      this.pending.set(key, [done]);
+      const callbacks = [done];
+      this.pending.set(key, callbacks);
       this.verify(row.target_address, row.claimant_dir, row.owner_sign, (ok) => {
+        // A reconnect can issue another request for exactly the same proof.
+        if (this.pending.get(key) !== callbacks) return;
         if (typeof ok === "boolean") this.verified.set(key, ok);
-        var callbacks = this.pending.get(key);
         this.pending.delete(key);
         callbacks.forEach(callback => callback());
       });
