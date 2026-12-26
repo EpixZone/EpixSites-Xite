@@ -317,23 +317,37 @@
           content: this.site_info.content
         });
       }
+      // A progress event can include the content summary but omit the
+      // identity while the node is busy. Explicit nulls mean sign-out.
+      const identity = ["auth_address", "cert_user_id", "xid_directory"];
+      if (!first && site_info.event && site_info.event[0] !== "cert_changed" &&
+          identity.every(key => site_info[key] === undefined)) {
+        const {auth_address, cert_user_id, xid_directory} = this.site_info;
+        site_info = {...site_info, auth_address, cert_user_id, xid_directory};
+      }
+      const identityChanged = !first && identity.some(key => site_info[key] !== this.site_info[key]);
       this.site_info = site_info;
+      if (identityChanged) this.user.setAuthAddress(site_info.auth_address);
+      const resume = snapshot && this.site_lists.paused;
       var policyChanged = false;
       if (window.RemovalPolicy) {
         var previous = RemovalPolicy.ready();
         policyChanged = RemovalPolicy.configure(site_info) !== previous;
+        // The previous socket may have closed before the policy file
+        // arrived. An unchanged checkpoint would reuse that pending read.
+        if (resume && !policyChanged && RemovalPolicy.config && RemovalPolicy.error) {
+          RemovalPolicy.refresh();
+        }
       }
       // Startup already queries once preferences arrive. Each query waits
       // for the current policy before projecting any rows.
-      const resume = snapshot && this.site_lists.paused;
       if (resume) this.site_lists.paused = false;
       if (first) {
         this.on_site_info.resolve();
-      } else if (this.on_local_storage.resolved && (policyChanged || resume)) {
+      } else if (this.on_local_storage.resolved && (policyChanged || resume || identityChanged)) {
         if (policyChanged) this.site_lists.loaded = false;
         this.site_lists.update();
       }
-      this.user.onSiteInfo(site_info);
       this.projector.scheduleRender();
     }
 

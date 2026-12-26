@@ -13,7 +13,6 @@
       this.directory_override = directory || null;
       this.certSelect = this.certSelect.bind(this);
       this.resolveXid = this.resolveXid.bind(this);
-      this.onSiteInfo = this.onSiteInfo.bind(this);
       if (auth_address) {
         this.setAuthAddress(auth_address);
       }
@@ -22,7 +21,6 @@
     setAuthAddress(auth_address) {
       this.auth_address = auth_address;
       this.applyDirectory({});
-      if (Page.site_lists?.directoryWatch) Page.site_lists.update();
     }
 
     // Project the current identity's actions from the same snapshot as
@@ -95,13 +93,6 @@
       Page.cmd("xidResolve", {"address": address}, (res) => {
         if (typeof cb === "function") cb(res);
       });
-    }
-
-    onSiteInfo(site_info) {
-      if (site_info.event && site_info.event[0] === "cert_changed") {
-        this.setAuthAddress(site_info.auth_address);
-        Page.projector.scheduleRender();
-      }
     }
 
     // ---- Signed-CRDT merge files ------------------------------------------

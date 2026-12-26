@@ -510,7 +510,12 @@ test('closing the page websocket clears verified names and releases interrupted 
   assert.deepEqual(calls, ['closed', 'reset']);
 });
 
-test('startup waits for wrapper preferences before accepting the checkpoint without deadlocking', async () => {
+test('startup waits for wrapper preferences and keeps the signed-in directory across progress events',
+  () => checkStartup(false));
+test('reconnect retries an interrupted policy read and ignores a late reply from the previous socket',
+  () => checkStartup(true));
+
+async function checkStartup(interrupt) {
   const Registry = require('../js/utils/RemovalRegistry.js');
   const Client = require('../js/utils/RemovalPolicy.js');
   const h = harness();
@@ -524,9 +529,11 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   c.EpixFrame = class {
     constructor() { this.init(); }
     log() {}
+    onCloseWebsocket() {}
     cmd(command, params, cb) {
       if (command === 'wrapperGetLocalStorage') deliverStorage = cb;
-      else if (command === 'dbQuery') cb([]);
+      else if (command === 'dbQuery') cb(params.includes('FROM site_star')
+        ? [{starrer: 'me.epix', site_uri: 'reader.epix_1'}] : []);
       else if (command === 'fileGet') { snapshotReads++; deliverSnapshot = cb; }
       else if (command === 'wrapperSetLocalStorage') confirmSave = cb;
       else throw new Error('Unexpected startup request: ' + command);
@@ -551,9 +558,11 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   const partial = {content: {}, event: ['peers_added', 2]};
   c.Page.setSiteInfo(partial);
   assert.equal(c.Page.on_site_info.resolved, false);
-  c.Page.setSiteInfo({address: C, auth_address: B, content: {address: C, settings: {
+  const info = {address: C, auth_address: B, xid_directory: 'me.epix', cert_user_id: 'me.epix@xid.epix',
+    content: {address: C, settings: {
     languages: [], categories: [[1, 'Files']], removals: {policyId, snapshot: 'removals.json', checkpoint: snapshot.checkpoint}
-  }}});
+  }}};
+  c.Page.setSiteInfo(info);
   c.Page.setSiteInfo(partial);
   assert.equal(typeof deliverStorage, 'function');
   assert.equal(snapshotReads, 0, 'do not read policy before rollback cache becomes available');
@@ -561,13 +570,24 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   deliverStorage({filter_lang: {}, custom_preference: 42});
   await new Promise(resolve => setImmediate(resolve));
   assertLoading(lists);
+  assert.equal(snapshotReads, 1);
+  let lateReply;
+  if (interrupt) {
+    lateReply = deliverSnapshot;
+    c.Page.onCloseWebsocket();
+    c.Page.setSiteInfo(info);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(snapshotReads, 2);
+    assertLoading(lists);
+  }
   deliverSnapshot(JSON.stringify(snapshot));
   await new Promise(resolve => setImmediate(resolve));
   assertLoading(lists);
   confirmSave('ok');
   await c.RemovalPolicy.ready();
+  lateReply?.({error: 'old socket'});
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(snapshotReads, 1);
+  assert.equal(snapshotReads, interrupt ? 2 : 1);
   assert.equal(c.RemovalPolicy.check(A).status, 'allowed');
   assert.equal(c.Page.site_lists.loaded, true);
   assert.equal(c.Page.site_lists.policy_unavailable, false);
@@ -577,7 +597,18 @@ test('startup waits for wrapper preferences before accepting the checkpoint with
   assert.match(loaded, /The directory is empty/);
   assert.doesNotMatch(loaded, /skeleton|Retry verification/);
   assert.equal(c.Page.local_storage.custom_preference, 42);
-});
+  assert.equal(c.Page.user.starred['reader.epix_1'], true);
+  c.Page.setSiteInfo({content: info.content, event: ['file_done', 'data/users/reader.epix/sites.json']});
+  clearTimeout(c.Page.sync_hide_timer);
+  lists.update();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.Page.user.starred['reader.epix_1'], true);
+  assert.equal(c.Page.site_info.cert_user_id, info.cert_user_id);
+  c.Page.setSiteInfo({...info, auth_address: null, cert_user_id: null, xid_directory: null});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.Page.user.getUserDirectory(), null);
+  assert.equal(c.Page.user.starred['reader.epix_1'], undefined);
+}
 
 test('listings stored with a trailing slash or query show as the xite they name', () => {
   const h = harness();
