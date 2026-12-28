@@ -13,7 +13,6 @@
       this.directory_override = directory || null;
       this.certSelect = this.certSelect.bind(this);
       this.resolveXid = this.resolveXid.bind(this);
-      this.onSiteInfo = this.onSiteInfo.bind(this);
       if (auth_address) {
         this.setAuthAddress(auth_address);
       }
@@ -21,60 +20,34 @@
 
     setAuthAddress(auth_address) {
       this.auth_address = auth_address;
-      if (Page.site_info.auth_address === auth_address) {
-        this.updateMine();
-      }
+      this.applyDirectory({});
     }
 
-    // Load everything this user has standing on: stars, classification votes,
-    // reports, and vouches, so the UI can render own-state instantly.
-    updateMine(cb) {
+    // Project the current identity's actions from the same snapshot as
+    // the directory. No separate reads can race a change of identity.
+    applyDirectory({stars = [], ratings = [], reports = [], claims = []}) {
       this.starred = {};
       this.my_ratings = {};
       this.my_reports = {};
       this.my_vouches = {};
       this.my_claims = {};
-      var user_dir = "" + this.getUserDirectory();
-      var pending = 4;
-      var done = () => {
-        pending--;
-        if (pending === 0) {
-          if (typeof cb === "function") cb();
-          Page.projector.scheduleRender();
-        }
-      };
-      Page.cmd("dbQuery", ["SELECT site_star.* FROM json LEFT JOIN site_star USING (json_id) WHERE ?", {directory: user_dir}], (res) => {
-        for (var i = 0; i < res.length; i++) {
-          if (res[i]["site_uri"]) this.starred[res[i]["site_uri"]] = true;
-        }
-        done();
-      });
-      Page.cmd("dbQuery", ["SELECT site_rating.* FROM json LEFT JOIN site_rating USING (json_id) WHERE ?", {directory: user_dir}], (res) => {
-        for (var i = 0; i < res.length; i++) {
-          var row = res[i];
-          if (row["target_dir"]) this.my_ratings[row["target_dir"] + "_" + row["target_site_id"]] = row["label"];
-        }
-        done();
-      });
-      Page.cmd("dbQuery", ["SELECT site_claim.* FROM json LEFT JOIN site_claim USING (json_id) WHERE ?", {directory: user_dir}], (res) => {
-        for (var i = 0; i < res.length; i++) {
-          if (res[i]["target_address"]) this.my_claims[res[i]["target_address"]] = true;
-        }
-        done();
-      });
-      Page.cmd("dbQuery", ["SELECT site_report.* FROM json LEFT JOIN site_report USING (json_id) WHERE ?", {directory: user_dir}], (res) => {
-        for (var i = 0; i < res.length; i++) {
-          var row = res[i];
-          if (!row["target_dir"]) continue;
-          var uri = row["target_dir"] + "_" + row["target_site_id"];
-          if (row["kind"] === "vouch") {
-            this.my_vouches[uri] = true;
-          } else {
-            this.my_reports[uri] = row["reason"];
-          }
-        }
-        done();
-      });
+      const directory = this.getUserDirectory();
+      if (!directory) return;
+      for (const row of stars) {
+        if (row.starrer === directory && row.site_uri) this.starred[row.site_uri] = true;
+      }
+      for (const row of ratings) {
+        if (row.voter === directory && row.target_dir) this.my_ratings[row.target_dir + "_" + row.target_site_id] = row.label;
+      }
+      for (const row of claims) {
+        if (row.claimant_dir === directory && row.target_address) this.my_claims[row.target_address] = true;
+      }
+      for (const row of reports) {
+        if (row.author !== directory || !row.target_dir) continue;
+        const uri = row.target_dir + "_" + row.target_site_id;
+        if (row.kind === "vouch") this.my_vouches[uri] = true;
+        else this.my_reports[uri] = row.reason;
+      }
     }
 
     getUserDirectory() {
@@ -120,13 +93,6 @@
       Page.cmd("xidResolve", {"address": address}, (res) => {
         if (typeof cb === "function") cb(res);
       });
-    }
-
-    onSiteInfo(site_info) {
-      if (site_info.event && site_info.event[0] === "cert_changed") {
-        this.setAuthAddress(site_info.auth_address);
-        Page.projector.scheduleRender();
-      }
     }
 
     // ---- Signed-CRDT merge files ------------------------------------------

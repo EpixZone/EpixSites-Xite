@@ -183,7 +183,6 @@
       if (res === "ok") {
         this.hidden = true;
         if (!release) Page.cmd("wrapperNotification", ["done", _("Xite key control verified. You can now manage this listing.")]);
-        Page.site_lists.update();
       } else {
         this.error = Form.saveError(res);
       }

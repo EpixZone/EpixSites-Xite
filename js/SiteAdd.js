@@ -80,7 +80,6 @@
         this.close();
         Page.setUrl("?Home");
         Page.cmd("wrapperNotification", ["done", _("Xite submitted."), 3000]);
-        setTimeout(() => Page.site_lists.update(), 1000);
       });
       return false;
     }
