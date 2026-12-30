@@ -61,10 +61,7 @@
       Page.user.starred[uri] = starring;
       Page.projector.scheduleRender();
 
-      // A star is a live signed record keyed by the starred site uri; an unstar
-      // is a signed tombstone of the same key. Union-merged into stars.json, so
-      // it can never clobber another star and needs no sync guard.
-      Page.user.editRecord("stars", uri, {"site_uri": uri, "value": 1}, !starring, (res) => {
+      Page.user.put(this.row.address, "star", starring ? {starred: true} : null, (res) => {
         if (res !== "ok") {
           Page.user.starred[uri] = !starring;
         }
@@ -95,7 +92,7 @@
         Page.user.my_ratings[uri] = next;
       }
       Page.projector.scheduleRender();
-      Page.user.rate(this.row.directory, this.row.site_id, next, (res) => {
+      Page.user.put(this.row.address, "rating", next ? {label: next} : null, (res) => {
         if (res !== "ok") {
           if (prev == null) {  // revert the optimistic toggle
             delete Page.user.my_ratings[uri];
@@ -118,7 +115,26 @@
           SiteRemoval.notify(decision.status === "allowed" ? {status: "verification_unavailable"} : decision);
           return;
         }
-        Page.cmd("wrapperOpenWindow", ["/" + decision.canonicalAddress, "_top"]);
+        const target = decision.canonicalAddress;
+        Page.cmd("communityIndexList", {}, reply => {
+          if (CommunityIndex.validate(reply)) {
+            SiteRemoval.remember(reply.counts);
+            const current = SiteRemoval.check(target);
+            if (current.status === "removed") {
+              Page.site_lists.scheduleUpdate();
+              SiteRemoval.notify(current);
+              return;
+            }
+            const key = SiteRemoval.key(target);
+            const listed = reply.entries.some(entry => entry?.slot === "listing" &&
+              entry.address === target && entry.key === key);
+            if (listed && !reply.counts[key]?.removed && current.status === "allowed") {
+              Page.cmd("wrapperOpenWindow", ["/" + target, "_top"]);
+              return;
+            }
+          }
+          SiteRemoval.notify({status: "verification_unavailable"});
+        });
       });
       SiteRemoval.guard(address, (decision) => {
         if (decision.status !== "allowed") { SiteRemoval.notify(decision); return; }
@@ -128,7 +144,9 @@
         var what = info.state === "warned"
           ? _("This Xite has open community reports.")
           : _("This Xite was submitted by an unverified identity.");
-        Page.cmd("wrapperConfirm", [what + " " + _("Open it anyway?"), _("Open")], open);
+        Page.cmd("wrapperConfirm", [what + " " + _("Open it anyway?"), _("Open")], answer => {
+          if (answer === 1 || answer === true) open();
+        });
       });
       return false;
     }
@@ -137,8 +155,8 @@
       var decision = SiteRemoval.check(this.row.address);
       if (decision.status !== "allowed") { SiteRemoval.notify(decision); return false; }
       var uri = this.getUri();
-      var my_report = Page.user.my_reports[uri];
-      var my_vouch = Page.user.my_vouches[uri];
+      const own = this.row.ballot?.own;
+      const feedback = Page.user.my_feedback?.[uri];
       this.menu_actions.items = [];
       if (!this.isMine()) {
         this.menu_actions.addItem(_("Block this contributor on this device"), () => {
@@ -152,43 +170,23 @@
         this.menu_actions.addItem("---", null);
       }
 
-      if (!this.isMine()) {
-        var reasons = Trust.reasons();
-        Object.keys(reasons).forEach((reason) => {
-          var title = (my_report === reason ? "✓ " : "") + _("Report: {reason}", {reason: reasons[reason]});
-          this.menu_actions.addItem(title, () => {
-            this.submitReport(reason);
-          });
-        });
-        this.menu_actions.addItem("---", null);
-        if (my_report) {
-          this.menu_actions.addItem(_("Withdraw my report"), () => {
-            this.withCert(() => {
-              Page.user.report(this.row.directory, this.row.site_id, null, null);
-            });
-          });
-        }
-        if (my_vouch) {
-          this.menu_actions.addItem(_("Withdraw my vouch"), () => {
-            this.withCert(() => {
-              Page.user.vouch(this.row.directory, this.row.site_id, false);
-            });
-          });
-        } else {
-          this.menu_actions.addItem(_("Vouch: I checked, it's fine"), () => {
-            this.withCert(() => {
-              Page.user.vouch(this.row.directory, this.row.site_id, true);
-            });
-          });
+      if (own) {
+        const choice = own === "keep" ? _("Keep listed") : Trust.reasonName(own);
+        this.menu_actions.addItem(() => h("span", _("Your vote: {choice}", {choice})), null);
+      } else {
+        for (const reason of CommunityIndex.voteReasons) {
+          const label = reason === "keep" ? _("Vote to keep") : _("Remove for {reason}", {reason: Trust.reasonName(reason)});
+          this.menu_actions.addItem(label, () => this.submitVote(reason));
         }
       }
-      if (Page.user.isEditor() && !this.isMine()) {
+      if (!this.isMine()) {
         this.menu_actions.addItem("---", null);
-        this.menu_actions.addItem(_("Editor: remove listing"), () => {
-          Page.cmd("wrapperConfirm", [_("Remove this listing with a signed moderation tombstone? This is for material that abuses or exploits a person; ordinary bad listings are handled by reports."), _("Remove")], () => {
-            Page.user.moderateDelete(this.row.directory, this.row.site_id);
-          });
-        });
+        for (const reason of ["dead", "spam"]) {
+          const title = (feedback === reason ? "✓ " : "") + _(Trust.reasonName(reason));
+          this.menu_actions.addItem(title, () => this.withCert(() => {
+            Page.user.put(this.row.address, "feedback", feedback === reason ? null : {reason});
+          }));
+        }
       }
       if (this.isMine()) {
         this.menu_actions.addItem(_("Edit my listing"), () => {
@@ -229,15 +227,21 @@
       }
     }
 
-    submitReport(reason) {
+    submitVote(reason) {
       this.withCert(() => {
-        Page.cmd("wrapperPrompt", [_("Add a short note to your {reason} report (optional):", {reason: Trust.reasonName(reason).toLowerCase()})], (note) => {
-          if (note === false) return;  // cancelled
-          if (note && note.length > 200) note = note.substring(0, 200);
-          Page.user.report(this.row.directory, this.row.site_id, reason, note || "", (res) => {
-            if (res === "ok") {
-              Page.cmd("wrapperNotification", ["done", _("Report filed. It is a public, signed record tied to your xId.")]);
-            }
+        const voter = Page.user.getUserDirectory();
+        const address = this.row.address;
+        const label = reason === "keep" ? _("Keep listed") : _("Remove for {reason}", {reason: Trust.reasonName(reason)});
+        const policy = Page.site_info.content.settings.communityIndex;
+        const prompt = _("{choice} as {voter}? Your vote is public and final. At least {minimum} votes to remove and {percent}% of all votes on this Xite remove it automatically.",
+          {choice: label, voter, minimum: policy.minimum, percent: policy.percent});
+        Page.cmd("wrapperConfirm", [prompt, [_("Submit vote"), _("Cancel")]], answer => {
+          if ((answer !== 1 && answer !== true) || voter !== Page.user.getUserDirectory()) return;
+          Page.user.vote(address, reason, result => {
+            if (result?.cancelled || result?.notified) return;
+            Page.cmd("wrapperNotification", result === "ok"
+              ? ["done", _("Vote recorded.")]
+              : ["error", _("Could not record this vote. Refresh and check the listing.")]);
           });
         });
       });
@@ -250,36 +254,32 @@
     }
 
     saveRow(cb) {
+      if (!this.isMine()) return cb({cancelled: true});
       var decision = SiteRemoval.check(this.row.address);
       if (decision.status !== "allowed") {
         SiteRemoval.notify(decision);
         if (cb) cb({error: SiteRemoval.message(decision)});
         return;
       }
-      // An edit is a new signed version of the same site record (same key ->
-      // same post_id -> supersedes); it can never touch another submission.
       // Fields come from the form's own data copy, never from this.row: a
-      // background update can swap this.row for a fresh DB object mid-edit,
+      // background update can swap this.row for a new object mid-edit,
       // which would silently publish pre-edit values.
       var data = this.form_edit ? this.form_edit.data : this.row;
-      Page.user.editRecord("sites", "site_" + this.row.site_id, {
-        "site_id": this.row.site_id,
+      Page.user.put(this.row.address, "listing", {
         "date_added": this.row.date_added,
         "category": parseInt(data.category),
         "subcat": data.subcat,
         "language": data.language,
         "title": data.title,
         "description": data.description,
-        "address": SiteRemoval.clean(data.address),
         "tags": data.tags,
         "rating": data.rating
-      }, false, cb);
+      }, cb);
     }
 
     deleteRow(cb) {
-      // A delete is a signed tombstone of this site record, NOT a splice:
-      // absence is not deletion on the network.
-      Page.user.editRecord("sites", "site_" + this.row.site_id, {}, true, cb);
+      if (!this.isMine()) return cb({cancelled: true});
+      Page.user.put(this.row.address, "listing", null, cb);
     }
 
     handleEditClick() {
@@ -288,7 +288,7 @@
       if (decision.status !== "allowed") { SiteRemoval.notify(decision); return false; }
       if (!this.form_edit) {
         this.form_edit = new Form();
-        this.form_edit.addField("text", "address", _("Address"), {placeholder: _("e.g. epix1abc123..."), required: true, validate: this.form_edit.shouldBeZite});
+        this.form_edit.addField("text", "address", _("Address"), {readOnly: true});
         this.form_edit.addField("text", "title", _("Title"), {placeholder: _("e.g. Epix Blog"), required: true});
         this.form_edit.addField("text", "description", _("Description"), {placeholder: _("What is this xite about?"), required: true});
         this.form_edit.addField("radio", "category", _("Category"), {required: true, values: Page.translatedCategories()});
@@ -355,22 +355,16 @@
           }),
           info.settled ? null : h("div.evidence-note", _("Not settled yet: needs more votes from established users."))
         ]),
-        info.evidence.reports.length ? h("div.evidence-section", [
-          h("div.evidence-title", _("Reports")),
-          info.evidence.reports.map(function(r, i) {
-            return h("div.evidence-report", {key: "r" + i}, [
-              h("span.evidence-reason", Trust.reasonName(r.reason)),
-              h("span.evidence-author", " " + _("by {who}", {who: Text.formatUsername(r.author)})),
-              r.note ? h("div.evidence-note", "“" + r.note + "”") : null
+        h("div.evidence-section", [
+          h("div.evidence-title", _("Listing votes")),
+          h("div.evidence-note", _("{remove} to remove · {keep} to keep", {remove: info.remove, keep: info.keep})),
+          info.evidence.feedback.map(function(item, i) {
+            return h("div.evidence-report", {key: "f" + i}, [
+              h("span.evidence-reason", Trust.reasonName(item.reason)),
+              h("span.evidence-author", " " + _("by {who}", {who: Text.formatUsername(item.author)}))
             ]);
           })
-        ]) : null,
-        info.evidence.vouches.length ? h("div.evidence-section", [
-          h("div.evidence-title", _("Vouches")),
-          info.evidence.vouches.map(function(v, i) {
-            return h("span.evidence-vouch", {key: "v" + i}, Text.formatUsername(v.author));
-          })
-        ]) : null
+        ])
       ]);
     }
 
@@ -427,8 +421,8 @@
             ]),
             h("span.actions-wrap", [
               h("button.actions", {type: "button", onclick: this.handleActionsClick,
-                "aria-expanded": String(this.menu_actions.visible), "aria-label": _("Report, vouch, or edit"),
-                title: _("Report, vouch, or edit")}, "⋯"),
+                "aria-expanded": String(this.menu_actions.visible), "aria-label": _("Vote, report, or edit"),
+                title: _("Vote, report, or edit")}, "⋯"),
               this.menu_actions.render(".actions-menu")
             ])
           ])

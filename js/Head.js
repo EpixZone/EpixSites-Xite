@@ -88,7 +88,7 @@
     }
 
     renderSyncBanner() {
-      // The final database check and later background reads run silently.
+      // The final index check and later background reads run silently.
       if (Page.site_lists.loaded && (!Page.sync_visible || Page.site_lists.policy_unavailable)) return null;
       var counts = [];
       if (Page.sync_visible && Page.sync_files) counts.push(_n(Page.sync_files, "{n} file", "{n} files"));

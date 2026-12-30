@@ -26,12 +26,7 @@
    "retention": "complete",
    "unit": "package"
   },
-  "paths": {
-   "data/users/": {
-    "retention": "complete",
-    "unit": "feed"
-   }
-  }
+  "paths": {}
  },
  "domain": "",
  "edx": 1,
@@ -59,20 +54,6 @@
    "off": 7673,
    "sha512": "68242100edc15f6cf04bdacfff3b35e8401f7bbbf6c7d9251878cdd67aa272d1",
    "size": 28134
-  },
-  "data-default/users/content-default.json": {
-   "b3": "6c62a683b12abec03bd0a828ad361e2efad78b9f19dd3d185a1539c4e930e103",
-   "bundle": "b069bc556e7b9fd495c205f2497b5704da89adf845c37ddac0cdad7323acabd4",
-   "off": 35807,
-   "sha512": "a5d908d10a9fce1993a8cbe17c50e907c491a103c12157064f91e631011410fb",
-   "size": 1361
-  },
-  "dbschema.json": {
-   "b3": "f4661e336ad9d328b9c154eecadbb2dc09950bfe51e41ad103a84635600af959",
-   "bundle": "b069bc556e7b9fd495c205f2497b5704da89adf845c37ddac0cdad7323acabd4",
-   "off": 37168,
-   "sha512": "f30e11961ab0d40011d44497708b8a4a5c03a4a65f02b13ec79d1691531821ee",
-   "size": 4147
   },
   "docs/removals.md": {
    "b3": "60f7d8c057bc45a745f49b99cd0ede42d4045451adc25c90e46964d281937219",
@@ -465,71 +446,17 @@
    "off": 127189,
    "sha512": "8d14a05e7236f1f5c8ffd2621ab885434032e590ecff3109ba63e5317dd58625",
    "size": 354
-  },
-  "scripts/removals.cjs": {
-   "b3": "c1609b8cb517b877c440d27dd11a376b40aaa5581f0a7b783369327cd66e3558",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 127543,
-   "sha512": "088458f9786a0b6d30c598423adc83518e8a445b7dea61d4064abd3a7db074f1",
-   "size": 10548
-  },
-  "tests/form.test.cjs": {
-   "b3": "ab58ff70209347f7760f4153ac883a5cf1fddfef5c1f8cb0d0bd399552db1bab",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 200537,
-   "sha512": "c4b92b0b6ffc0e3e7f6c804fa6e8b8a8d9a60d393879f03da5e8dcaae4d30697",
-   "size": 2136
-  },
-  "tests/removal-integration.test.cjs": {
-   "b3": "c51a94891c1530e958f6ce228ffd4d91388d8c2d9cf46415badefc9ee060cccd",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 138091,
-   "sha512": "0e2ee3d8fc80e41ddbcb8d365e5ffa2daa9eb3a9a8ba219a0ff364a33a984ee1",
-   "size": 18532
-  },
-  "tests/removal-packaging.test.cjs": {
-   "b3": "6278ca4de799e9e69cb25229208a4576711be813343708b2fbeabe13e0df2cba",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 156623,
-   "sha512": "4dd18d092f45661c2ceea4f6f27a424e474ec221b4d5ad69e6bcaf6b09644e02",
-   "size": 1564
-  },
-  "tests/removal-policy.test.cjs": {
-   "b3": "a8265cdd44fcf2428cd48949428750ae309dee811aaa8b95dbcf89e680a9ad15",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 158187,
-   "sha512": "65bd1bbeacbb1a5736a313d32ad7d5cf790a22feb4c430654bc1c6cd23560163",
-   "size": 12547
-  },
-  "tests/removal-publisher.test.cjs": {
-   "b3": "a57c709e1206db72703df10c246eeeba407824a56e42b4d7d802551f459954c9",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 170734,
-   "sha512": "380068aa71d09eb7afc36faa12cee865143f1c43779d47d1a10aea46c95ce0b8",
-   "size": 11569
-  },
-  "tests/removal-registry.test.cjs": {
-   "b3": "48a2799654e556f90e31fc702d4f888d3286924c5438f2563c9b1dccccab4e4e",
-   "bundle": "d70551600f15385323e2215bf086e42a287a01c5bbc544c541ecfa8b44a44427",
-   "off": 182303,
-   "sha512": "41c309727f96c795b3c34a1ced0299c3756e9162e53b49b7929edcbb39f5112a",
-   "size": 18234
   }
  },
  "files_merkle_root": "d0167c6e37d491baa028a7bc2320cb0540123bf613f6d645b7fa4d7152397e33",
- "ignore": "(data/.*|css/(?!all\\.css)|.*\\.coffee|js/all\\.js|\\.git)",
- "includes": {
-  "data/users/content.json": {
-   "signers": ["mud.epix"],
-   "signers_required": 1
-  }
- },
+ "ignore": "(data/.*|data-default/.*|dbschema\\.json|tests/.*|scripts/.*|css/(?!all\\.css)|.*\\.coffee|js/all\\.js|\\.git)",
+ "includes": {},
  "inner_path": "content.json",
  "modified": 1793587274,
  "optional": "",
  "order_policy": {
-  "first_paint": ["index.html","css/all.css","js/lib/maquette.js","js/lib/anime.min.js","js/lib/epixframe.js","js/utils/LogMixin.js","js/utils/Deferred.js","js/utils/Dollar.js","js/utils/Prototypes.js","js/utils/RateLimit.js","js/utils/Animation.js","js/utils/Time.js","js/utils/Translate.js","js/utils/Text.js","js/utils/Menu.js","js/utils/Tip.js","js/utils/ItemList.js","js/utils/Form.js","js/utils/Trust.js","js/utils/RemovalRegistry.js","js/utils/RemovalPolicy.js","js/utils/SiteRemoval.js","js/utils/Claim.js","js/User.js","js/Head.js","js/Site.js","js/SiteAdd.js","js/ClaimForm.js","js/SiteList.js","js/SiteLists.js","js/EpixSites.js"],
-  "prefetch": ["img/logo.png","dbschema.json","img/favicon.ico","img/favicon.png","removals.json"]
+  "first_paint": ["index.html","css/all.css","js/lib/maquette.js","js/lib/anime.min.js","js/lib/epixframe.js","js/utils/LogMixin.js","js/utils/Deferred.js","js/utils/Dollar.js","js/utils/Prototypes.js","js/utils/RateLimit.js","js/utils/Animation.js","js/utils/Time.js","js/utils/Translate.js","js/utils/Text.js","js/utils/Menu.js","js/utils/Tip.js","js/utils/ItemList.js","js/utils/Form.js","js/utils/Trust.js","js/utils/RemovalRegistry.js","js/utils/RemovalPolicy.js","js/utils/SiteRemoval.js","js/utils/CommunityIndex.js","js/utils/Claim.js","js/User.js","js/Head.js","js/Site.js","js/SiteAdd.js","js/ClaimForm.js","js/SiteList.js","js/SiteLists.js","js/EpixSites.js"],
+  "prefetch": ["img/logo.png","img/favicon.ico","img/favicon.png","removals.json"]
  },
  "postmessage_nonce_security": true,
  "settings": {
@@ -568,21 +495,18 @@
   "trust": {
    "adult_abs": 1.5,
    "adult_frac": 0.35,
-   "delist_min_reporters": 2,
-   "delist_net": 5,
    "editor_weight": 3,
    "mature_abs": 1,
    "mature_frac": 0.5,
    "member_weight": 1,
    "settle_weight": 3,
-   "sev": {
-    "abuse": 1,
-    "dead": 0,
-    "malware": 1,
-    "scam": 1,
-    "spam": 0
-   },
    "warn_net": 2
+  },
+  "communityIndex": {
+   "version": 1,
+   "minimum": 10,
+   "percent": 75,
+   "submissions": "xid"
   }
  },
  "shard": "",

@@ -11,18 +11,22 @@ const A = 'epix1jaahfehr280m9uqlf44vtkrz9hjkvq8fewz68v';
 const B = 'epix1p0stmcza0xjkvv0vnjlk0ypr7xsunt4lxkhgcm';
 const C = 'epix1searchd8hcnyfacvklmszzxwx9ptnf5rde04xf';
 const PolicyClient = require('../js/utils/RemovalPolicy.js');
-const key = address => crypto.createHash('sha256').update(String(address)).digest('hex');
+const Registry = require('../js/utils/RemovalRegistry.js');
+const key = address => {
+  try { return Registry.targetKey('epix-xite-removal-v1', 'address', address); }
+  catch (_) { return null; }
+};
+const communityIndex = {version: 1, minimum: 10, percent: 75, submissions: 'xid'};
+const tick = () => new Promise(resolve => setImmediate(resolve));
 
-// Keep the bundled watch's dispatch, coalescing and reconnect behavior.
-// Only the wrapper reply and elapsed throttle interval are simulated.
-function attachFrame(page) {
-  const {EpixFrame} = require('../js/lib/epixframe.js');
-  const frame = new EpixFrame();
-  frame.log = () => {};
-  frame.cmd = (command, [sql], cb) => page.cmd(command, sql, cb);
-  page.watchDbQuery = (sql, render, options) =>
-    frame.watchDbQuery(sql, render, {...options, interval: 0});
-  return (cmd, params) => frame._onMessage({data: {cmd, params}});
+function entry(address, xid, slot, value, clock = 1000) {
+  return {address, key: key(address), xid, slot, value, clock};
+}
+
+function directory(rows, counts = {}, extra = []) {
+  const entries = rows.map(item =>
+    entry(item.address, item.directory, 'listing', item, item.date_added * 1000));
+  return {version: 1, entries: entries.concat(extra), counts, minimum: 10, percent: 75};
 }
 
 function harness() {
@@ -37,15 +41,20 @@ function harness() {
     ready() { return Promise.resolve(); },
     prepare() { return Promise.resolve(); }
   };
-  class Menu { constructor() { this.items = []; } render() { return null; } }
+  class Menu {
+    constructor() { this.items = []; }
+    addItem(label, action) { this.items.push({label, action}); }
+    toggle() {}
+    render() { return null; }
+  }
   class Form { constructor() { this.data = {}; this.invalid = {}; } }
   class ItemList {
     constructor(Item) { this.Item = Item; this.items = []; }
-    sync(rows) { this.items = rows.map(row => new this.Item(row)); }
+    sync(rows) { this.items.splice(0, this.items.length, ...rows.map(row => new this.Item(row))); }
   }
   const noop = () => {};
   const context = {
-    console, setTimeout, clearTimeout, Map, Set,
+    console, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, Map, Set,
     crypto: crypto.webcrypto,
     _: (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values?.[name] ?? `{${name}}`),
     _n: (n, one, many, values) => (n === 1 ? one : many).replace(/\{(\w+)\}/g, (_, name) => name === 'n' ? n : values?.[name] ?? ''),
@@ -55,15 +64,15 @@ function harness() {
     Animation: {}, Menu, Form, ItemList,
     isEmpty: object => !Object.keys(object).length,
     Text: {fileEncode: value => JSON.stringify(value), formatUsername: value => value},
-    RemovalPolicy: policy,
+    RemovalPolicy: policy, RemovalRegistry: Registry,
     Page: {
-      site_info: {address: C, cert_user_id: 'me.epix@xid.epix', content: {settings: {editors: [], trust: {}}}},
+      site_info: {address: C, auth_address: B, xid_directory: 'me.epix', cert_user_id: 'me.epix@xid.epix', content: {settings: {editors: [], trust: {}, communityIndex}}},
       projector: {scheduleRender: noop}, on_loaded: {resolve: noop},
       on_site_info: {then: noop}, on_local_storage: {then: noop},
       // A contributor who already accepted the current community rules.
-      local_storage: {community_rules_version: '2026-09-16'}, categories: [[1, 'Files']], head: {active: 'flagged'},
-      cmd(command, params, cb) { calls.push({command, params}); if (cb) cb(command === 'recordSign' ? params[0] : 'ok'); },
-      user: {applyDirectory: noop, my_ratings: {}, starred: {}, my_reports: {}, my_vouches: {}, my_claims: {}, getUserDirectory: () => 'me.epix'},
+      local_storage: {community_rules_version: '2026-12-30'}, categories: [[1, 'Files']], head: {active: 'flagged'},
+      cmd(command, params, cb) { calls.push({command, params}); if (cb) cb(command === 'communityIndexList' ? directory([row()]) : 'ok'); },
+      user: {applyDirectory: noop, my_ratings: {}, starred: {}, my_feedback: {}, my_claims: {}, getUserDirectory: () => 'me.epix'},
       returnFalse: () => false
     },
     document: {createElement: () => { throw new Error('Unexpected navigation or copy'); }}
@@ -71,17 +80,16 @@ function harness() {
   context.window = context;
   context.innerWidth = 1000;
   vm.createContext(context);
-  ['js/utils/Trust.js', 'js/utils/Claim.js', 'js/utils/SiteRemoval.js', 'js/Site.js',
+  ['js/utils/Trust.js', 'js/utils/Claim.js', 'js/utils/SiteRemoval.js', 'js/utils/CommunityIndex.js', 'js/Site.js',
     'js/SiteAdd.js', 'js/SiteLists.js', 'js/ClaimForm.js', 'js/User.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, {filename: file});
   });
-  const send = attachFrame(context.Page);
   const lists = context.Page.site_lists = new context.SiteLists();
   lists.site_add.render = () => null;
-  function apply(rows, reports = []) {
-    lists.applyResults({sites: rows, claims: [], ratings: [], reports, stars: []});
+  function apply(rows) {
+    lists.applyResults({sites: rows, claims: [], ratings: [], feedback: [], stars: []});
   }
-  return {context, policy, decisions, calls, lists, apply, send};
+  return {context, policy, decisions, calls, lists, apply};
 }
 
 function row(address = A, id = 1, extras = {}) {
@@ -119,21 +127,37 @@ test('registry removals are address-free and survive loss of the original listin
   assert.equal(h.lists.rows.length, 0, 'new listing IDs cannot bypass address removal');
 });
 
-test('community delisting sanitizes every duplicate address and preserves ordinary warnings', () => {
+test('community decisions hide every record for the address and survive resubmission', () => {
   const h = harness();
-  const reports = Array.from({length: 5}, (_, index) => ({target_dir: 'author.epix', target_site_id: 1,
-    author: `reporter${index}.epix`, kind: 'report', reason: 'malware', note: A}));
-  h.apply([row(), row(A, 2), row(B, 3, {title: 'Visible', description: '', tags: ''})], reports);
+  const result = h.context.CommunityIndex.project(directory(
+    [row(), row(A, 2), row(B, 3, {title: 'Visible', description: 'Visible', tags: ''})],
+    {[key(A)]: {remove: 12, total: 16, removed: true}},
+    [entry(A, 'me.epix', 'claim', {owner_sign: 'proof', title: 'SECRET TITLE'}),
+      entry(A, 'me.epix', 'star', {starred: true}),
+      entry(A, 'me.epix', 'rating', {label: 'a'}),
+      entry(A, 'me.epix', 'feedback', {reason: 'spam'})]
+  ));
+  for (const slot of ['claims', 'stars', 'ratings', 'feedback']) assert.equal(result[slot].length, 0);
+  h.lists.applyResults(result);
   assert.equal(h.lists.rows.length, 1);
   assert.equal(h.lists.rows[0].address, B);
   assert.equal(h.lists.removals.length, 1);
   assertNoTarget(h.context.SiteRemoval.render(h.lists.removals[0]));
   assertNoTarget(new h.context.Site(row()).render());
-  h.apply([row()], reports.slice(0, 2));
+  h.lists.applyResults(h.context.CommunityIndex.project(directory([row(A, 99)])));
+  assert.equal(h.lists.rows.length, 0);
+  assert.equal(h.lists.removals.length, 1);
+});
+
+test('old weighted thresholds cannot remove a listing below either new limit', () => {
+  const h = harness();
+  Object.assign(h.context.Page.site_info.content.settings.trust, {delist_net: 1, delist_min_reporters: 1});
+  const counts = {[key(A)]: {remove: 9, total: 9, removed: false}, [key(B)]: {remove: 10, total: 14, removed: false}};
+  h.lists.applyResults(h.context.CommunityIndex.project(directory([row(), row(B)], counts)));
   assert.equal(h.lists.removals.length, 0);
-  assert.equal(h.lists.rows.length, 1);
-  assert.equal(h.lists.flagged_list.items.length, 1);
-  assert.equal(h.lists.trust['author.epix_1'].state, 'warned');
+  assert.equal(h.lists.rows.length, 2);
+  assert.equal(h.lists.flagged_list.items.length, 2);
+  assert.equal(h.lists.trust['author.epix_' + key(A)].state, 'warned');
 });
 
 test('unavailable verification hides projections and never becomes a removal allegation', () => {
@@ -150,148 +174,101 @@ test('unavailable verification hides projections and never becomes a removal all
   assert.equal(h.calls.some(call => call.command === 'ecdsaVerify'), false);
 });
 
-test('a quiet directory retries a name without querying its listings again', async () => {
-  const h = harness(), name = 'deflix.epix', page = h.context.Page;
-  let rows = [row(B, 1, {title: 'Known'}), row(name, 2, {title: 'DeFlix'})];
-  let anchored = false, timer = null, queries = 0;
-  page.cmd = (command, sql, cb) => {
-    assert.equal(command, 'dbQuery');
-    queries++;
-    cb(sql.includes('FROM site LEFT JOIN') ? rows : []);
+test('unsigned metadata cannot forge the target, xID, vote counts or owner', () => {
+  const h = harness();
+  const forged = {...row(B), directory: 'admin.epix', claimed_by: 'admin.epix', ballot: {remove: 30, total: 30}};
+  const result = h.context.CommunityIndex.project(directory([], {}, [
+    entry(A, 'me.epix', 'listing', forged),
+    entry(A, 'other.epix', 'listing', row(), 2000),
+    entry(B, 'bad/xid', 'listing', row(B)),
+    {...entry(B, 'bad.epix', 'listing', row(B)), key: key(A)},
+    entry(A, 'me.epix', 'claim', {target_address: B, claimant_dir: 'admin.epix', owner_sign: 'proof'}),
+    entry(A, 'me.epix', 'feedback', {reason: 'malware', note: A})
+  ]));
+  assert.equal(result.sites.length, 1);
+  assert.equal(result.sites[0].address, A);
+  assert.equal(result.sites[0].directory, 'me.epix');
+  assert.equal(result.sites[0].site_id, key(A));
+  assert.equal(result.sites[0].claimed_by, undefined);
+  assert.equal(result.sites[0].ballot.remove, 0);
+  assert.equal(result.claims[0].target_address, A);
+  assert.equal(result.claims[0].claimant_dir, 'me.epix');
+  assert.equal(result.feedback.length, 0);
+});
+
+test('native updates coalesce during a read and discard the stale result', async () => {
+  const h = harness(), replies = [];
+  h.context.Page.cmd = (command, params, cb) => {
+    assert.equal(command, 'communityIndexList');
+    replies.push(cb);
   };
-  h.policy.prepare = async addresses => {
-    if (!addresses.includes(name)) return 0;
-    if (anchored) h.decisions.delete(name);
-    else h.decisions.set(name, {status: 'verification_unavailable', error: 'unresolved_address'});
-    return anchored ? 60000 : 15000;
-  };
-  h.context.setTimeout = (callback, delay) => {
-    assert.equal(timer, null, 'only one name retry may be scheduled');
-    timer = {callback, delay};
-    return timer;
-  };
-  h.context.clearTimeout = id => { if (id === timer) timer = null; };
-  const titles = () => Array.from(h.lists.rows, r => r.title);
   h.lists.update();
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual(titles(), ['Known']);
-  assert.equal(queries, 5);
-  assert.equal(timer.delay, 15000);
+  for (let i = 0; i < 20; i++) h.lists.scheduleUpdate();
+  assert.equal(replies.length, 1);
+  replies[0](directory([row()]));
+  await tick();
+  assert.equal(h.lists.rows.length, 0);
+  assert.equal(replies.length, 2);
+  replies[1](directory([row(B)]));
+  await tick();
+  assert.equal(h.lists.rows[0].address, B);
+  assert.equal(h.lists.site_add.site_db[B].address, B);
+  assert.equal(h.lists.updating, false);
+});
 
-  anchored = true;
-  const retry = timer.callback;
-  timer = null;
-  retry();
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual(titles(), ['Known', 'DeFlix']);
-  assert.equal(queries, 5);
-  assert.equal(timer.delay, 60000);
-
-  rows = [rows[0]];
+test('late replies cannot restore stale listings after a disconnect', async () => {
+  const h = harness();
+  let reply;
+  h.context.Page.cmd = (command, params, cb) => { reply = cb; };
+  h.apply([row()]);
   h.lists.update();
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual(titles(), ['Known']);
-  assert.equal(timer, null);
-  assert.equal(queries, 10);
+  h.lists.pause();
+  reply(directory([row()]));
+  await tick();
+  assert.equal(h.lists.rows.length, 0);
+  assert.equal(h.lists.index_unavailable, true);
 });
 
-test('a burst of file events during a read leaves one follow-up for later listings', async () => {
-  const {context, lists, send} = harness();
-  let deliver, reads = 0;
-  context.Page.cmd = (command, sql, cb) => {
-    if (sql.includes('FROM site LEFT JOIN')) { reads++; deliver = cb; }
-    else cb([]);
-  };
-  lists.update();
-  for (let i = 0; i < 20; i++) send('setSiteInfo', {event: ['file_done', 'data/users/a/sites.json']});
-  assert.equal(reads, 1);
-  deliver([row()]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(lists.rows.length, 1);
-  assert.equal(reads, 2, 'one follow-up runs after verification finishes');
-  deliver([row(), row(B, 2)]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, 2);
-  assert.equal(lists.rows.length, 2);
-  assert.equal(lists.isLoading(), false);
-});
-
-test('unchanged listings still refresh reports and a lost socket cannot apply stale trust', async () => {
-  const {context, lists, send} = harness();
-  let reports = [], stall = false, release;
-  context.Page.cmd = (_, sql, cb) => {
-    if (sql.includes('FROM site LEFT JOIN')) return cb([row()]);
-    if (sql.includes('FROM site_report')) {
-      if (stall) { release = cb; return; }
-      return cb(reports);
-    }
-    cb([]);
-  };
-  const verified = [];
-  lists.applyResults = results => verified.push(results.reports);
-  lists.update();
-  await new Promise(done => setImmediate(done));
-  reports = [{reason: 'changed'}];
-  send('setSiteInfo', {event: ['file_done', 'data/users/a/sites.json']});
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual(verified, [[], reports]);
-  stall = true;
-  send('setSiteInfo', {event: ['site_done']});
-  send('wrapperClosedWebsocket');
-  stall = false;
-  reports = [];
-  send('wrapperOpenedWebsocket');
-  await new Promise(done => setImmediate(done));
-  release([{reason: 'old socket'}]);
-  await new Promise(done => setImmediate(done));
-  assert.deepEqual(verified, [[], [{reason: 'changed'}], []]);
-});
-
-test('personal controls use only records from the current identity in each batch', () => {
-  const {context} = harness();
-  const user = context.Page.user = new context.User();
-  context.Page.site_info.xid_directory = 'me.epix';
-  const target = {target_dir: 'author.epix', target_site_id: 1};
-  const uri = 'author.epix_1';
-  const data = {
-    stars: [{starrer: 'me.epix', site_uri: uri}],
-    ratings: [{...target, voter: 'me.epix', label: 'g'}, {...target, voter: 'other.epix', label: 'a'}],
-    claims: [{target_address: B, claimant_dir: 'other.epix'}],
-    reports: [{...target, author: 'other.epix', reason: 'spam'}, {...target, author: 'me.epix', kind: 'vouch'}]
-  };
-  user.applyDirectory(data);
-  assert.equal(user.starred[uri], true);
-  assert.equal(user.my_ratings[uri], 'g');
-  assert.equal(user.my_reports[uri], undefined);
-  assert.equal(user.my_vouches[uri], true);
-  assert.equal(user.my_claims[B], undefined);
-  context.Page.site_info.xid_directory = 'other.epix';
-  user.applyDirectory(data);
-  assert.equal(user.starred[uri], undefined);
+test('personal controls use only native records for the active xID', async () => {
+  const h = harness();
+  const page = h.context.Page;
+  const user = page.user = new h.context.User();
+  page.cmd = (command, params, cb) => cb(directory([row()], {}, [
+    entry(A, 'me.epix', 'rating', {label: 'a'}),
+    entry(A, 'other.epix', 'feedback', {reason: 'dead'}),
+    entry(A, 'me.epix', 'star', {starred: true})
+  ]));
+  const uri = 'author.epix_' + key(A);
+  h.lists.update();
+  await tick();
   assert.equal(user.my_ratings[uri], 'a');
-  assert.equal(user.my_reports[uri], 'spam');
-  assert.equal(user.my_vouches[uri], undefined);
-  assert.equal(user.my_claims[B], true);
+  assert.equal(user.starred[uri], true);
+  assert.equal(user.my_feedback[uri], undefined);
+  page.site_info.xid_directory = 'other.epix';
+  h.lists.update();
+  await tick();
+  assert.equal(user.my_ratings[uri], undefined);
+  assert.equal(user.starred[uri], undefined);
+  assert.equal(user.my_feedback[uri], 'dead');
 });
 
-test('a failed database read preserves the last complete results and retries', async () => {
-  const {context, lists, apply} = harness();
-  apply([row()]);
-  let retry, rebuilding = true;
-  context.setTimeout = fn => { retry = fn; return 1; };
-  context.Page.cmd = (command, sql, cb) => {
-    if (rebuilding && sql.includes('FROM site_report')) return cb({error: 'xite has no current database'});
-    cb(sql.includes('FROM site LEFT JOIN') ? [row(B, 2)] : []);
-  };
-  lists.update();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(lists.rows[0].address, A);
-  assert.equal(lists.isLoading(), true);
-  rebuilding = false;
-  retry();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(lists.rows[0].address, B);
-  assert.equal(lists.isLoading(), false);
+test('invalid native results clear the directory and retry without a raw fallback', async () => {
+  for (const reply of [{error: 'unsupported'}, {...directory([row()]), percent: 10},
+    directory([row()], {[key(A)]: {remove: 11, total: 10, removed: false}})]) {
+    const h = harness();
+    h.apply([row()]);
+    h.context.Page.cmd = (command, params, cb) => {
+      assert.equal(command, 'communityIndexList');
+      cb(reply);
+    };
+    h.lists.update();
+    await tick();
+    assert.equal(h.lists.rows.length, 0);
+    assert.equal(h.lists.index_unavailable, true);
+    assert.ok(h.lists.update_timer);
+    assert.match(JSON.stringify(h.lists.render()), /Could not verify the community index/);
+    h.lists.cancelUpdate();
+  }
 });
 
 function assertLoading(lists) {
@@ -359,38 +336,21 @@ test('active removal and unknown policy gate opens, claims and edits', () => {
   }
 });
 
-test('writes recheck policy after reads and signatures, and canonicalize accepted aliases', () => {
+test('native writes submit only a verified canonical address and a slot', () => {
   const h = harness();
   const user = new h.context.User();
-  user.getPath = () => 'data/users/me.epix';
-  user.ensureCollections = cb => cb();
-  user.getRecords = (collection, cb) => cb({post: []});
+  h.lists.scheduleUpdate = () => {};
   h.policy.guard = (address, cb) => cb({...h.policy.check(address), canonicalAddress: address === 'name.epix' ? B : address});
   let result;
-  user.editRecord('sites', 'site_1', {address: 'name.epix', title: 'Test'}, false, value => result = value);
+  user.put('name.epix', 'listing', {title: 'Test'}, value => result = value);
   assert.equal(result, 'ok');
-  const written = JSON.parse(h.calls.find(call => call.command === 'fileWrite').params[1]);
-  assert.equal(written.post[0].address, B);
-  h.calls.length = 0;
-  user.getRecords = (collection, cb) => {
-    h.decisions.set(A, {status: 'removed', removedKey: key(A), reasonCode: 'malware'});
-    cb({post: []});
-  };
-  user.editRecord('sites', 'site_2', {address: A}, false, value => result = value);
-  assert.match(result.error, /removed/);
-  assert.equal(h.calls.some(call => call.command === 'recordSign'), false);
-  h.decisions.delete(A);
-  user.getRecords = (collection, cb) => cb({post: []});
-  h.context.Page.cmd = (command, params, cb) => {
-    h.calls.push({command, params});
-    if (command === 'recordSign') {
-      h.policy.state = 'verification_unavailable';
-      cb(params[0]);
-    }
-  };
-  user.editRecord('claims', 'claim_' + A, {target_address: A}, false, value => result = value);
-  assert.match(result.error, /could not be verified/);
-  assert.equal(h.calls.some(call => call.command === 'fileWrite'), false);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].command, 'communityIndexPut');
+  assert.deepEqual({...h.calls[0].params}, {address: B, slot: 'listing', value: {title: 'Test'}});
+  h.decisions.set(A, {status: 'removed', removedKey: key(A), reasonCode: 'malware'});
+  user.put(A, 'listing', {title: 'Test'}, value => result = value);
+  assert.equal(result.notified, true);
+  assert.equal(h.calls.filter(call => call.command === 'communityIndexPut').length, 1);
 });
 
 test('an unsuccessful fresh guard cannot reuse a stale allowed decision', () => {
@@ -401,26 +361,66 @@ test('an unsuccessful fresh guard cannot reuse a stale allowed decision', () => 
   assert.equal(decision.status, 'verification_unavailable');
 });
 
-test('stale judgments cannot publish after removal, while withdrawal remains possible', () => {
+test('voting is final, bound to the current xID and uses fixed reason codes', () => {
+  const h = harness();
+  const user = new h.context.User();
+  h.context.Page.user = user;
+  h.lists.scheduleUpdate = () => {};
+  let result, confirm;
+  const site = new h.context.Site(row());
+  const cmd = h.context.Page.cmd;
+  h.context.Page.cmd = (command, params, cb) => {
+    if (command === 'wrapperConfirm') {
+      assert.match(params[0], /public and final.*10.*75%/);
+      confirm = cb;
+    } else cmd(command, params, cb);
+  };
+  site.submitVote('keep');
+  confirm(2);
+  assert.equal(h.calls.length, 0);
+  site.submitVote('abuse');
+  h.context.Page.site_info.xid_directory = 'another.epix';
+  confirm(1);
+  assert.equal(h.calls.length, 0);
+  site.submitVote('keep');
+  confirm(1);
+  assert.equal(h.calls[0].command, 'communityIndexVote');
+  assert.deepEqual({...h.calls[0].params}, {address: A, reason: 'keep'});
+  user.vote(A, A, value => result = value);
+  assert.equal(result, null);
+  h.context.SiteRemoval.remember({[key(A)]: {removed: true}});
+  user.vote(A, 'malware', value => result = value);
+  assert.equal(result.notified, true);
+  assert.equal(h.calls.filter(call => call.command === 'communityIndexVote').length, 1);
+});
+
+test('the card offers one keep action and three removal reasons until this xID votes', () => {
+  const h = harness();
+  const site = new h.context.Site(row());
+  const menu = () => {
+    site.handleActionsClick({currentTarget: {}});
+    return site.menu_actions.items.map(item => item.label);
+  };
+  const choices = menu().filter(text => /Vote to keep|Remove for/.test(text));
+  assert.equal(choices.length, 4);
+  assert.equal(choices.includes('Vote to keep'), true);
+  site.row.ballot = {own: 'keep', remove: 1, total: 2};
+  const voted = menu();
+  assert.equal(voted.some(label => typeof label === 'string' && /Vote to keep|Remove for/.test(label)), false);
+  assert.match(JSON.stringify(voted.find(label => typeof label === 'function')()), /Your vote: Keep listed/);
+});
+
+test('a fresh native removal blocks an open before the next index event', () => {
   const h = harness();
   h.apply([row()]);
-  const user = new h.context.User();
-  user.getPath = () => 'data/users/me.epix';
-  user.ensureCollections = cb => cb();
-  user.getRecords = (collection, cb) => cb({post: []});
-  h.decisions.set(A, {status: 'removed', removedKey: key(A), reasonCode: 'malware'});
-  h.apply([row()]);
-  let result;
-  user.editRecord('reports', 'report_author.epix_1', {
-    target_dir: 'author.epix', target_site_id: 1, kind: 'report', reason: 'malware', note: A
-  }, false, value => result = value);
-  assert.match(result.error, /could not be verified/);
-  assert.equal(h.calls.some(call => call.command === 'recordSign'), false);
-  user.editRecord('reports', 'report_author.epix_1', {}, true, value => result = value);
-  assert.equal(result, 'ok');
-  const written = JSON.parse(h.calls.find(call => call.command === 'fileWrite').params[1]);
-  assert.equal(written.post[0].deleted, true);
-  assert.equal(JSON.stringify(written).includes(A), false);
+  h.context.Page.cmd = (command, params, cb) => {
+    h.calls.push({command, params});
+    if (command === 'communityIndexList') cb(directory([], {[key(A)]: {remove: 10, total: 10, removed: true}}));
+  };
+  new h.context.Site(h.lists.rows[0]).handleOpenClick({preventDefault() {}});
+  assert.equal(h.calls.some(call => call.command === 'wrapperOpenWindow'), false);
+  assert.equal(h.context.SiteRemoval.check(A).status, 'removed');
+  h.lists.cancelUpdate();
 });
 
 test('native links do not carry target URLs and delayed confirmations recheck before opening', () => {
@@ -442,16 +442,23 @@ test('native links do not carry target URLs and delayed confirmations recheck be
   site.handleOpenClick({preventDefault() {}});
   assert.equal(typeof confirm, 'function');
   h.decisions.set(A, {status: 'removed', removedKey: key(A), reasonCode: 'malware'});
-  confirm();
+  confirm(1);
   assert.equal(h.calls.some(call => call.command === 'wrapperOpenWindow'), false);
   assertNoTarget(site.render());
 });
 
-test('bounded records reject identifying reason fields and legacy feed emits no address', () => {
+test('bounded records reject identifying fields and no legacy feed can publish addresses', () => {
   const h = harness();
   assertNoTarget(h.context.SiteRemoval.render({removedKey: key(A), reasonCode: A, source: A, address: A}));
-  const schema = JSON.parse(fs.readFileSync(path.join(root, 'dbschema.json'), 'utf8'));
-  assert.deepEqual(schema.feeds, {});
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'content.json'), 'utf8'));
+  assert.deepEqual(manifest.settings.communityIndex, communityIndex);
+  assert.deepEqual(manifest.feeds, {});
+  assert.deepEqual(manifest.includes || {}, {});
+  assert.deepEqual(manifest.distribution.paths, {});
+  for (const file of ['dbschema.json', 'data/users/content.json', 'data-default/users/content-default.json']) {
+    assert.equal(fs.existsSync(path.join(root, file)), false);
+    assert.equal(manifest.files[file], undefined);
+  }
 });
 
 test('real policy adapter verifies snapshot before catalogue projection and preserves removal on failure', async () => {
@@ -498,15 +505,17 @@ test('closing the page websocket clears verified names and releases interrupted 
   const script = 'js/EpixSites.js';
   vm.runInContext(fs.readFileSync(path.join(root, script), 'utf8'), context, {filename: script});
   context.Page.site_lists = lists;
-  attachFrame(context.Page);
+  context.Page.user = {applyDirectory() {}};
+  context.Page.head = {active: "popular"};
+  context.Page.projector = {scheduleRender() {}};
   context.Page.cmd = () => {};
   lists.update();
   assert.equal(lists.updating, true);
   context.Page.onCloseWebsocket();
   assert.equal(lists.updating, false);
-  assert.equal(lists.directoryWatch, null);
+  assert.equal(lists.paused, true);
   lists.update();
-  assert.equal(lists.directoryWatch, null, 'wait for the next site snapshot before resubscribing');
+  assert.equal(lists.updating, false, 'wait for the next site snapshot before refreshing');
   assert.deepEqual(calls, ['closed', 'reset']);
 });
 
@@ -532,8 +541,9 @@ async function checkStartup(interrupt) {
     onCloseWebsocket() {}
     cmd(command, params, cb) {
       if (command === 'wrapperGetLocalStorage') deliverStorage = cb;
-      else if (command === 'dbQuery') cb(params.includes('FROM site_star')
-        ? [{starrer: 'me.epix', site_uri: 'reader.epix_1'}] : []);
+      else if (command === 'communityIndexList') cb(directory(
+        [row(B, 1, {directory: 'reader.epix', title: 'Chess'})], {},
+        [entry(B, 'me.epix', 'star', {starred: true})]));
       else if (command === 'fileGet') { snapshotReads++; deliverSnapshot = cb; }
       else if (command === 'wrapperSetLocalStorage') confirmSave = cb;
       else throw new Error('Unexpected startup request: ' + command);
@@ -543,6 +553,7 @@ async function checkStartup(interrupt) {
   c.$ = () => ({});
   c.base = {href: 'http://localhost/'};
   c.Text.parseQuery = () => ({url: ''});
+  c.Text.toUrl = text => text;
   c.setInterval = () => 1;
   c.requestAnimationFrame = cb => cb();
   c.document.body = {classList: {add() {}, remove() {}}};
@@ -550,7 +561,6 @@ async function checkStartup(interrupt) {
   ['js/utils/Deferred.js', 'js/Head.js', 'js/SiteList.js', 'js/EpixSites.js'].forEach(file => {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), c, {filename: file});
   });
-  attachFrame(c.Page);
   const lists = c.Page.site_lists;
   lists.site_add.render = () => null;
   assertLoading(lists);
@@ -560,7 +570,7 @@ async function checkStartup(interrupt) {
   assert.equal(c.Page.on_site_info.resolved, false);
   const info = {address: C, auth_address: B, xid_directory: 'me.epix', cert_user_id: 'me.epix@xid.epix',
     content: {address: C, settings: {
-    languages: [], categories: [[1, 'Files']], removals: {policyId, snapshot: 'removals.json', checkpoint: snapshot.checkpoint}
+    communityIndex, languages: [], categories: [[1, 'Files']], removals: {policyId, snapshot: 'removals.json', checkpoint: snapshot.checkpoint}
   }}};
   c.Page.setSiteInfo(info);
   c.Page.setSiteInfo(partial);
@@ -594,20 +604,21 @@ async function checkStartup(interrupt) {
   assert.equal(lists.site_lists.length, 1);
   assert.equal(c.Page.head.renderSyncBanner(), null);
   const loaded = JSON.stringify(lists.render());
-  assert.match(loaded, /The directory is empty/);
+  assert.match(loaded, /Chess/);
   assert.doesNotMatch(loaded, /skeleton|Retry verification/);
   assert.equal(c.Page.local_storage.custom_preference, 42);
-  assert.equal(c.Page.user.starred['reader.epix_1'], true);
-  c.Page.setSiteInfo({content: info.content, event: ['file_done', 'data/users/reader.epix/sites.json']});
+  assert.equal(c.Page.user.starred['reader.epix_' + key(B)], true);
+  c.Page.setSiteInfo({content: info.content, event: ['community_index', true]});
   clearTimeout(c.Page.sync_hide_timer);
+  assert.ok(lists.update_timer, 'a community index event schedules a new native read');
   lists.update();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(c.Page.user.starred['reader.epix_1'], true);
+  assert.equal(c.Page.user.starred['reader.epix_' + key(B)], true);
   assert.equal(c.Page.site_info.cert_user_id, info.cert_user_id);
   c.Page.setSiteInfo({...info, auth_address: null, cert_user_id: null, xid_directory: null});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(c.Page.user.getUserDirectory(), null);
-  assert.equal(c.Page.user.starred['reader.epix_1'], undefined);
+  assert.equal(c.Page.user.starred['reader.epix_' + key(B)], undefined);
 }
 
 test('listings stored with a trailing slash or query show as the xite they name', () => {

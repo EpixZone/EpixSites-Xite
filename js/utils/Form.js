@@ -32,7 +32,6 @@
       this.nodes = {};
       this.fields = [];
       this.submitting = false;
-      this.retryPublish = null;
       this.error = null;
     }
 
@@ -40,7 +39,6 @@
       this.data = data;
       this.data_original = JSON.parse(JSON.stringify(data));
       this.invalid = {};
-      this.retryPublish = null;
       this.error = null;
     }
 
@@ -84,7 +82,7 @@
       props.afterUpdate = this.storeNode;
       var errorId = this.id + "-" + props.name + "-error";
       if (props.name) {
-        props.inert = this.submitting || !!this.retryPublish;
+        props.inert = this.submitting;
         props["aria-invalid"] = String(!!this.invalid[props.name]);
         props["aria-describedby"] = this.invalid[props.name] ? errorId : null;
       }
@@ -144,7 +142,6 @@
 
     static saveError(result) {
       if (result && (result.cancelled || result.notified)) return null;
-      if (result && typeof result.retryPublish === "function") return result.error;
       return _("Could not save your changes. Please try again.");
     }
 
@@ -166,15 +163,13 @@
 
     save(action, onSuccess) {
       if (this.submitting) return;
-      if (!this.retryPublish && action !== this.deleteRow &&
+      if (action !== this.deleteRow &&
           Form.waitingForRules(this, () => this.save(action, onSuccess))) return;
       this.submitting = true;
       this.error = null;
       Page.projector.scheduleRender();
-      if (this.retryPublish) return this.retryPublish();
       action((result) => {
         this.submitting = false;
-        this.retryPublish = result && result.retryPublish;
         if (result === "ok") {
           if (onSuccess) onSuccess();
           else this.hidden = true;
@@ -201,12 +196,12 @@
     }
 
     handleSubmitClick() {
-      if (!this.submitting && (this.retryPublish || this.validate())) this.save(this.saveRow);
+      if (!this.submitting && this.validate()) this.save(this.saveRow);
       return false;
     }
 
     handleDeleteClick() {
-      if (this.submitting || this.retryPublish) return false;
+      if (this.submitting) return false;
       Page.cmd("wrapperConfirm", [_("Are you sure you want to delete this item?"), _("Delete")], (answer) => {
         if (answer === 1 || answer === true) this.save(this.deleteRow);
       });
@@ -265,9 +260,9 @@
           this.fields.map(this.renderField),
           this.renderError(),
           h("a.cancel.link", {href: "#Cancel", onclick: this.handleCancelClick}, _("Cancel")),
-          this.deleteRow && !this.retryPublish ? h("a.button.button-submit.button-outline", {href: "#Delete", onclick: this.handleDeleteClick}, _("Delete")) : null,
+          this.deleteRow ? h("a.button.button-submit.button-outline", {href: "#Delete", onclick: this.handleDeleteClick}, _("Delete")) : null,
           h("a.button.button-submit", {href: "#Modify", onclick: this.handleSubmitClick, classes: {loading: this.submitting}},
-            this.retryPublish ? _("Retry publishing") : _("Modify"))
+            _("Modify"))
         )
       ]);
     }

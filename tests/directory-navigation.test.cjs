@@ -46,7 +46,7 @@ function directory(route, timers = {}) {
   return page;
 }
 
-test('the footer spans gaps in user downloads and triggers one last read', () => {
+test('the footer spans gaps in package downloads and triggers one last read', () => {
   const timers = new Map();
   const page = directory('Home', {
     setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
@@ -56,18 +56,18 @@ test('the footer spans gaps in user downloads and triggers one last read', () =>
   page.site_lists.scheduleUpdate = () => reads++;
   const banner = () => page.head.renderSyncBanner();
   assert.equal(banner(), null);
-  const path = 'data/users/reader.epix/sites.json';
+  const path = 'removals.json';
   page.updateSyncState({event: ['file_added', path], tasks: 0});
   assert.ok(banner());
   page.updateSyncState({event: ['file_done', path], peers_serving: 3});
   assert.match(JSON.stringify(banner()), /1 file · 3 peers/);
-  assert.doesNotMatch(JSON.stringify(banner()), /reader.epix/);
+  assert.doesNotMatch(JSON.stringify(banner()), /removals.json/);
   page.updateSyncState({tasks: 1});
   assert.equal(timers.size, 1, 'a stalled task cannot leave the footer up indefinitely');
   page.updateSyncState({tasks: 0});
   assert.ok(banner());
   page.site_lists.num_total = 2;
-  page.updateSyncState({event: ['file_added', 'data/users/reader.epix/data.json'], tasks: 0, bad_files: 0});
+  page.updateSyncState({event: ['file_added', 'js/utils/CommunityIndex.js'], tasks: 0, bad_files: 0});
   assert.equal(timers.size, 1);
   const [[finish, idleDelay]] = timers;
   assert.ok(idleDelay < 2000, 'a trailing file announcement must not restart the connection wait');
@@ -85,7 +85,7 @@ test('the footer dismisses itself even with stale missing files and a pending re
   const lists = page.site_lists;
   lists.num_total = 2;
   const banner = () => page.head.renderSyncBanner();
-  const file = {event: ['file_done', 'data/users/reader.epix/sites.json'], tasks: 0, bad_files: 1};
+  const file = {event: ['file_done', 'removals.json'], tasks: 0, bad_files: 1};
   page.updateSyncState(file);
   assert.equal(banner(), null, 'one background file stays quiet');
   page.updateSyncState(file);
@@ -205,7 +205,7 @@ test('publishing returns to Popular without changing language or adult filters',
       category: '12', rating: 'g', language: 'fr'});
     add.render();
     let publish;
-    page.user.editRecord = (collection, key, fields, deleted, done) => { publish = done; };
+    page.user.put = (address, slot, fields, done) => { publish = done; };
     add.handleSubmit();
     assert.equal(page.history_state.url, route);
     publish('ok');

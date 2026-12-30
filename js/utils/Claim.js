@@ -90,6 +90,8 @@
     }
 
     verifyAll(rows, cb) {
+      const active = new Set(rows.map(row => this.cacheKey(row)));
+      for (const key of this.verified.keys()) if (!active.has(key)) this.verified.delete(key);
       var left = rows.length;
       if (!left) return cb();
       rows.forEach(row => this.verifyRow(row, () => {

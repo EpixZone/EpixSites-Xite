@@ -13,13 +13,12 @@ const listing = {site_id: 7, directory: 'me.epix', address: 'books.epix', title:
 function harness() {
   const calls = [];
   const replies = {
-    wrapperConfirm: (_, cb) => cb(1), dbQuery: (_, cb) => cb([]), fileGet: (_, cb) => cb('{"post":[]}'),
-    recordSign: ([record], cb) => cb(record), fileWrite: (_, cb) => cb('ok'), sitePublish: (_, cb) => cb('ok')
+    wrapperConfirm: (_, cb) => cb(1), communityIndexPut: (_, cb) => cb('ok')
   };
   const page = {
     site_info: {...identity}, setSiteInfo(info) { this.site_info = info; },
     local_storage: {}, on_local_storage: {then: fn => fn()}, saveLocalStorage: fn => fn(),
-    site_lists: {state: 'siteadd', claims: {}, trust: {}, update() {}},
+    site_lists: {state: 'siteadd', claims: {}, trust: {}, scheduleUpdate() {}},
     projector: {scheduleRender() {}}, setUrl() {}, setFormEdit(form) { this.form_edit = form; },
     languages: ['en'], translatedCategories: () => [[1, 'Forums']],
     cmd(name, params, cb) {
@@ -33,8 +32,7 @@ function harness() {
     Text: {fileEncode: JSON.stringify}, Time: {timestamp: () => 100},
     SiteRemoval: {
       clean: value => value?.endsWith('.epix') ? value : null,
-      target: (collection, record) => record.deleted ? null : record.address || record.target_address,
-      check: () => ({status: 'allowed'}), guard: (address, cb) => cb({status: 'allowed'}),
+      check: () => ({status: 'allowed'}), guard: (address, cb) => cb({status: 'allowed', canonicalAddress: address}),
       message: () => 'Unavailable'
     }
   });
@@ -63,10 +61,10 @@ test('cancelled and anonymous xId selections stop, and only the refreshed identi
   refresh({cert_user_id: null});
   assert.equal(calls.filter(c => c === 'certXid').length, 2);
   add.handleSubmit();
-  assert.ok(!calls.includes('recordSign'));
+  assert.ok(!calls.includes('communityIndexPut'));
   refresh(identity);
   assert.equal(page.user.getUserDirectory(), 'me.epix');
-  assert.equal(calls.filter(c => c === 'sitePublish').length, 1);
+  assert.equal(calls.filter(c => c === 'communityIndexPut').length, 1);
 });
 
 test('submit focuses the first invalid field and rejects whitespace before requesting a signature', () => {
@@ -92,7 +90,7 @@ test('declining the rules keeps the draft without a failure, while a failed save
   assert.equal(add.form.submitting, false);
   assert.deepEqual(calls, ['wrapperConfirm']);
   replies.wrapperConfirm = (_, cb) => cb(1);
-  replies.recordSign = (_, cb) => cb({error: 'private bridge error'});
+  replies.communityIndexPut = (_, cb) => cb({error: 'private bridge error'});
   add.handleSubmit();
   assert.equal(add.form.data.title, 'Books');
   assert.match(add.form.error, /Could not save/);
@@ -112,34 +110,33 @@ test('a dismissed rules dialog leaves the draft usable and a stale answer cannot
   add.handleSubmit();
   assert.equal(prompts.length, 2);
   prompts[0](1);
-  assert.ok(!calls.includes('recordSign'));
+  assert.ok(!calls.includes('communityIndexPut'));
   prompts[1](1);
-  assert.equal(calls.filter(c => c === 'recordSign').length, 1);
+  assert.equal(calls.filter(c => c === 'communityIndexPut').length, 1);
 });
 
-test('retry publishes the saved listing once more without signing or writing a duplicate', () => {
-  const {add, replies, calls, page, context} = harness();
-  replies.sitePublish = (_, cb) => cb({error: 'offline'});
+test('retry updates the same native slot without writing a user file', () => {
+  const {add, replies, calls, page} = harness();
+  const requests = [];
+  replies.communityIndexPut = (params, cb) => {
+    requests.push(params);
+    cb(requests.length === 1 ? {error: 'offline'} : 'ok');
+  };
   add.handleSubmit();
-  assert.match(add.form.error, /Saved locally/);
+  assert.match(add.form.error, /Could not save/);
   assert.equal(page.site_lists.state, 'siteadd');
-  page.site_info.xid_directory = 'other.epix';
   add.handleSubmit();
-  assert.match(add.form.error, /original xId/);
-  page.site_info.xid_directory = 'me.epix';
-  context.SiteRemoval.check = () => ({status: 'verification_unavailable'});
-  add.handleSubmit();
-  assert.equal(add.form.error, 'Unavailable');
-  context.SiteRemoval.check = () => ({status: 'allowed'});
-  replies.sitePublish = (_, cb) => cb('ok');
-  add.handleSubmit();
-  assert.deepEqual(calls.filter(c => ['recordSign', 'fileWrite', 'sitePublish'].includes(c)),
-    ['recordSign', 'fileWrite', 'sitePublish', 'sitePublish']);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].slot, 'listing');
+  assert.equal(requests[0].address, listing.address);
+  assert.equal(requests[0].value.address, undefined);
+  assert.equal(calls.some(name => ['recordSign', 'fileWrite', 'sitePublish'].includes(name)), false);
   assert.equal(page.site_lists.state, null);
   assert.equal(add.form.data.title, undefined);
 });
 
-test('edits reject blank titles and preserve changes through write and publish failures', () => {
+test('edits reject blank titles and preserve changes on a failed submission', () => {
   const {page, context, replies, calls} = harness();
   const site = new context.Site({...listing});
   site.handleEditClick();
@@ -148,34 +145,36 @@ test('edits reject blank titles and preserve changes through write and publish f
   form.data.title = '  ';
   form.handleSubmitClick();
   assert.equal(form.invalid.title, 'This field is required');
-  assert.ok(!calls.includes('recordSign'));
+  assert.ok(!calls.includes('communityIndexPut'));
   form.data.title = ' New title ';
-  replies.fileWrite = (_, cb) => cb({error: 'offline'});
+  replies.communityIndexPut = (_, cb) => cb({error: 'offline'});
   form.handleSubmitClick();
   assert.match(form.error, /Could not save/);
   assert.equal(form.data.title, 'New title');
   assert.equal(form.hidden, false);
-  replies.fileWrite = (_, cb) => cb('ok');
-  replies.sitePublish = (_, cb) => cb(null);
-  form.handleSubmitClick();
-  assert.match(form.error, /Saved locally/);
-  replies.sitePublish = (_, cb) => cb('ok');
+  replies.communityIndexPut = (_, cb) => cb('ok');
   form.handleSubmitClick();
   assert.equal(form.hidden, true);
-  assert.equal(calls.filter(c => c === 'recordSign').length, 2);
+  assert.equal(calls.filter(c => c === 'communityIndexPut').length, 2);
 });
 
-test('a saved claim can retry publication without asking for another signature', () => {
+test('a verified owner can retry a failed claim without asking for another proof', () => {
   const {page, replies, calls, context} = harness();
   const claim = new context.ClaimForm({row: listing});
   page.user.my_claims[listing.address] = true;
   page.site_lists.claims[listing.address] = {owner_sign: 'proof', claimant_dir: identity.xid_directory};
-  replies.sitePublish = (_, cb) => cb({error: 'offline'});
+  replies.communityIndexPut = (_, cb) => cb({error: 'offline'});
   claim.handleSubmit();
   assert.equal(claim.hidden, false);
-  assert.match(claim.error, /Saved locally/);
-  replies.sitePublish = (_, cb) => cb('ok');
+  assert.match(claim.error, /Could not save/);
+  replies.communityIndexPut = ({address, slot, value}, cb) => {
+    assert.equal(address, listing.address);
+    assert.equal(slot, 'claim');
+    assert.equal(value.owner_sign, 'proof');
+    assert.equal(value.target_address, undefined);
+    cb('ok');
+  };
   claim.handleSubmit();
   assert.equal(claim.hidden, true);
-  assert.equal(calls.filter(c => c === 'recordSign').length, 1);
+  assert.equal(calls.filter(c => c === 'communityIndexPut').length, 2);
 });

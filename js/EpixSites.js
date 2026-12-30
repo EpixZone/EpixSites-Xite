@@ -64,7 +64,7 @@
       this.projector.replace($("#FormEdit"), () => {
         var form = this.form_edit;
         var decision = form && form.removalTarget ? SiteRemoval.check(form.removalTarget) : {status: "allowed"};
-        return h("div#FormEdit", [form && !form.hidden && decision.status !== "allowed"
+        return h("div#FormEdit", [form && decision.status !== "allowed"
           ? SiteRemoval.render(decision) : (form ? form.render() : null)]);
       });
       this.loadLocalStorage();
@@ -209,7 +209,7 @@
       // An open without a close also replaces the socket. Discard any
       // automatic read until we have this connection's policy checkpoint.
       const socket = this.socket = {};
-      if (this.site_lists.directoryWatch) {
+      if (this.site_info && !this.site_lists.paused) {
         this.site_lists.pause();
         if (window.RemovalPolicy) RemovalPolicy.resetAliases();
       }
@@ -267,21 +267,20 @@
       }
     }
 
-    // Track transfer activity independently of background database reads.
+    // Track transfer activity independently of community index reads.
     // A node can keep reporting the same missing files long after transfers
     // stop. Only new progress can extend the footer's lifetime.
     updateSyncState(site_info) {
       var event = site_info.event || [];
-      var userFile = (event[0] === "file_added" || event[0] === "file_done") &&
-        typeof event[1] === "string" && event[1].startsWith("data/users/");
+      var fileEvent = (event[0] === "file_added" || event[0] === "file_done") && typeof event[1] === "string";
       var tasks = site_info.tasks || 0;
       var missing = site_info.bad_files || 0;
-      if (!userFile && tasks === this.sync_tasks && missing === this.sync_missing) return;
+      if (!fileEvent && tasks === this.sync_tasks && missing === this.sync_missing) return;
       this.sync_tasks = tasks;
       this.sync_missing = missing;
-      if (!userFile && !tasks && !missing && !this.sync_hide_timer) return;
+      if (!fileEvent && !tasks && !missing && !this.sync_hide_timer) return;
       if (!this.sync_hide_timer) this.sync_files = 0;
-      if (userFile && event[0] === "file_done") this.sync_files++;
+      if (fileEvent && event[0] === "file_done") this.sync_files++;
       // Keep isolated updates to an already populated directory quiet.
       if (!this.site_lists.num_total || tasks > 1 || this.sync_files > 1) this.sync_visible = true;
       this.sync_peers = site_info.peers_serving || site_info.peers || 0;
@@ -290,14 +289,14 @@
       // Always arm a timer in case there's no final tasks-zero event.
       // A late file_added can arrive after all the listings with no
       // matching file_done. Only allow extra dial time at the start.
-      var connecting = userFile && event[0] === "file_added" && !this.sync_files && !this.site_lists.num_total;
+      var connecting = fileEvent && event[0] === "file_added" && !this.sync_files && !this.site_lists.num_total;
       var waiting = tasks > 0 || connecting;
       var idleDelay = waiting ? 10000 : missing ? 5000 : 1200;
       clearTimeout(this.sync_hide_timer);
       this.sync_hide_timer = setTimeout(() => {
         this.sync_hide_timer = null;
         this.sync_visible = false;
-        // The last file notice can precede its database rows.
+        // Refresh after the last transfer completes.
         if (this.on_local_storage.resolved) this.site_lists.scheduleUpdate();
         this.projector.scheduleRender();
       }, idleDelay);
@@ -326,8 +325,15 @@
         site_info = {...site_info, auth_address, cert_user_id, xid_directory};
       }
       const identityChanged = !first && identity.some(key => site_info[key] !== this.site_info[key]);
+      const indexChanged = !first && snapshot &&
+        JSON.stringify(site_info.content.settings?.communityIndex) !==
+        JSON.stringify(this.site_info.content.settings?.communityIndex);
       this.site_info = site_info;
-      if (identityChanged) this.user.setAuthAddress(site_info.auth_address);
+      if (identityChanged) {
+        this.user.setAuthAddress(site_info.auth_address);
+        this.form_edit = null;
+        window.visible_menu?.hide();
+      }
       const resume = snapshot && this.site_lists.paused;
       var policyChanged = false;
       if (window.RemovalPolicy) {
@@ -344,9 +350,11 @@
       if (resume) this.site_lists.paused = false;
       if (first) {
         this.on_site_info.resolve();
-      } else if (this.on_local_storage.resolved && (policyChanged || resume || identityChanged)) {
-        if (policyChanged) this.site_lists.loaded = false;
+      } else if (this.on_local_storage.resolved && (policyChanged || indexChanged || resume || identityChanged)) {
+        if (policyChanged || indexChanged) this.site_lists.loaded = false;
         this.site_lists.update();
+      } else if (this.on_local_storage.resolved && site_info.event?.[0] === "community_index") {
+        this.site_lists.scheduleUpdate();
       }
       this.projector.scheduleRender();
     }

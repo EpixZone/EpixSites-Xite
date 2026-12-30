@@ -14,7 +14,6 @@
       this.hidden = false;
       this.checking = false;
       this.error = null;
-      this.retryPublish = null;
       this.copied = null;
       this.data = {
         signature: "",
@@ -122,12 +121,6 @@
         Page.user.certSelect(() => { if (!this.hidden) this.handleSubmit(); });
         return false;
       }
-      if (this.retryPublish) {
-        this.checking = true;
-        Page.projector.scheduleRender();
-        this.retryPublish();
-        return false;
-      }
       // Already the verified owner: this is a plain edit, no new signature.
       if (this.isMine() && !this.data.signature) {
         this.write(this.existingSignature());
@@ -179,7 +172,6 @@
 
     finishWrite(res, release) {
       this.checking = false;
-      this.retryPublish = res && res.retryPublish;
       if (res === "ok") {
         this.hidden = true;
         if (!release) Page.cmd("wrapperNotification", ["done", _("Xite key control verified. You can now manage this listing.")]);
@@ -190,7 +182,7 @@
     }
 
     handleRelease() {
-      if (this.checking || this.retryPublish) return false;
+      if (this.checking) return false;
       Page.cmd("wrapperConfirm", [_("Release your claim on this xite? The listing stays, but goes back to the submitter's description."), _("Release")], (answer) => {
         if (answer !== 1 && answer !== true) return;
         this.checking = true;
@@ -217,7 +209,7 @@
       }
       var native = Claim.isNative(this.address);
       var prompt = native ? _("Paste the complete JSON proof") : _("Paste the signature it prints");
-      return h("div.claim-proof", {inert: this.checking || !!this.retryPublish}, [
+      return h("div.claim-proof", {inert: this.checking}, [
         h("div.claim-step", [
           h("span.claim-step-num", "1"),
           h("div.claim-step-body", [
@@ -263,7 +255,7 @@
           ]),
           h("div.claim-target", [h("span.claim-target-label", _("Xite")), h("code", this.address)]),
           mine ? null : this.renderProof(),
-          h("div.claim-fields", {inert: this.checking || !!this.retryPublish}, [
+          h("div.claim-fields", {inert: this.checking}, [
             h("div.formfield", [
               h("label.title", _("Title")),
               h("input.text", {type: "text", name: "title", value: this.data.title, oninput: this.handleInput})
@@ -307,9 +299,9 @@
           this.error ? h("div.form-error", {role: "alert"}, this.error) : null,
           h("div.claim-actions", [
             h("a.cancel.link", {href: "#Cancel", onclick: this.handleCancel}, _("Cancel")),
-            mine && !this.retryPublish ? h("a.button.button-submit.button-outline", {href: "#Release", onclick: this.handleRelease}, _("Release claim")) : null,
+            mine ? h("a.button.button-submit.button-outline", {href: "#Release", onclick: this.handleRelease}, _("Release claim")) : null,
             h("a.button.button-submit", {href: "#Claim", onclick: this.handleSubmit, classes: {loading: this.checking}},
-              this.retryPublish ? _("Retry publishing") : mine ? _("Save") : _("Verify and claim"))
+              mine ? _("Save") : _("Verify and claim"))
           ])
         ])
       ]);

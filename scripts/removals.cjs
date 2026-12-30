@@ -42,7 +42,16 @@ function manifestAt(root) {
   return manifest;
 }
 
-function currentState(root, options = {}) {
+// The native service can enforce adopted manual decisions only when the
+// signed index policy also contains the corresponding address digests.
+function blockedKeys(snapshot) {
+  const keys = snapshot.records.filter(row => row.subjectKind === "address" && row.action === "remove")
+    .map(row => row.removedKey).sort();
+  if (keys.length > 10000) fail("too_many_blocked_keys");
+  return keys;
+}
+
+function currentState(root, options = {}, checkBlocked = true) {
   const manifest = manifestAt(root);
   const config = manifest.settings && manifest.settings.removals;
   if (!exactFields(config, ["policyId", "snapshot", "checkpoint"]) || config.snapshot !== SNAPSHOT_FILE ||
@@ -54,6 +63,10 @@ function currentState(root, options = {}) {
   const snapshot = readJson(path.join(root, SNAPSHOT_FILE), Registry.MAX_BYTES, "invalid_snapshot");
   const result = registry.accept(snapshot, {trustedCheckpoint: config.checkpoint, now: timestamp(options)});
   if (!result.ok) fail("registry_verification_failed");
+  const index = manifest.settings.communityIndex;
+  if (index && checkBlocked && json(index.blocked ?? []) !== json(blockedKeys(snapshot))) {
+    fail("blocked_keys_out_of_sync");
+  }
   return {manifest, snapshot, registry};
 }
 
@@ -100,6 +113,12 @@ function writeState(root, manifest, snapshot, options) {
   const write = options.writeAtomic || atomicWrite;
   manifest.settings = manifest.settings || {};
   manifest.settings.removals = {policyId: snapshot.checkpoint.policyId, snapshot: SNAPSHOT_FILE, checkpoint: snapshot.checkpoint};
+  const index = manifest.settings.communityIndex;
+  if (index) {
+    const keys = blockedKeys(snapshot);
+    if (keys.length) index.blocked = keys;
+    else delete index.blocked;
+  }
   try {
     write(path.join(root, SNAPSHOT_FILE), json(snapshot));
     write(path.join(root, "content.json"), json(manifest));
@@ -125,6 +144,16 @@ function init(root, options = {}) {
 
 function verify(root, options = {}) {
   return summary(currentState(rootDirectory(root), options).snapshot);
+}
+
+function syncBlocks(root, options = {}) {
+  root = rootDirectory(root);
+  return withLock(root, () => {
+    const {manifest, snapshot} = currentState(root, options, false);
+    if (manifest.settings.communityIndex?.version !== 1) fail("community_index_missing");
+    writeState(root, manifest, snapshot, options);
+    return summary(snapshot);
+  });
 }
 
 function readPrivateDecisions(root, inputFile) {
@@ -197,6 +226,7 @@ function main(args, root = path.resolve(__dirname, ".."), output = process) {
     let result;
     if (args.length === 1 && args[0] === "init") result = init(root);
     else if (args.length === 1 && args[0] === "verify") result = verify(root);
+    else if (args.length === 1 && args[0] === "sync-blocks") result = syncBlocks(root);
     else if (args.length === 2 && args[0] === "apply") result = apply(root, args[1]);
     else fail("usage");
     output.stdout.write("Removal registry: sequence " + result.sequence + ", entries " + result.entryCount + ", root " + result.root + ".\n");
@@ -204,10 +234,10 @@ function main(args, root = path.resolve(__dirname, ".."), output = process) {
     return 0;
   } catch (error) {
     const code = error && /^[a-z_]+$/.test(error.message) ? error.message : "operation_failed";
-    output.stderr.write(code === "usage" ? "Usage: node scripts/removals.cjs init|verify|apply /absolute/private-decisions.json\n" : "Removal registry: " + code + ". No target details are printed.\n");
+    output.stderr.write(code === "usage" ? "Usage: node scripts/removals.cjs init|verify|sync-blocks|apply /absolute/private-decisions.json\n" : "Removal registry: " + code + ". No target details are printed.\n");
     return 1;
   }
 }
 
-module.exports = {init, verify, apply, main, atomicWrite, DEFAULT_POLICY, SNAPSHOT_FILE};
+module.exports = {init, verify, syncBlocks, apply, main, atomicWrite, DEFAULT_POLICY, SNAPSHOT_FILE};
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
