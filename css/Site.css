@@ -9,6 +9,29 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 14px; min-width: 0;
 }
 .browse-count { font-size: 13px; color: var(--muted); }
+.voting-state {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 32px;
+  color: var(--text); font: inherit; font-size: 13px;
+}
+.voting-state::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--success);
+}
+.voting-state.off::before { background: var(--muted); }
+button.voting-state {
+  position: relative; cursor: pointer; padding: 4px 12px; border: 1px solid var(--border);
+  border-radius: 999px; background: var(--surface);
+}
+button.voting-state::before {
+  width: 25px; height: 14px; border-radius: 10px; background: var(--accent);
+}
+button.voting-state.off::before { background: var(--muted); }
+button.voting-state::after {
+  content: ""; position: absolute; inset-inline-start: 25px; top: calc(50% - 5px);
+  width: 10px; height: 10px; border-radius: 50%; background: var(--surface);
+}
+button.voting-state.off::after { inset-inline-start: 14px; }
+button.voting-state:hover { border-color: var(--accent); }
+button.voting-state:disabled { cursor: wait; opacity: .7; }
 .toolbar-filter {
   display: inline-flex; align-items: center; gap: 9px; min-height: 32px;
   border: 0; padding: 0; background: transparent; cursor: pointer;

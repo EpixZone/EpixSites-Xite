@@ -2,6 +2,16 @@
 
 EpixNet handles community votes as part of normal directory synchronization. Each peer verifies signatures and xIDs before accepting a decision. Once it sees at least 10 removal votes and at least 75% support among the votes cast on the address, it drops the address and associated metadata from its active index. The signed ballots use the address digest. No publisher action is required for these decisions. A peer that is offline or missing votes may still have an older view.
 
+## Changing the voting setting
+
+The signed root enables voting by default. Turning voting off sets `settings.communityIndex.moderation` to `false`. Turning voting back on removes that field. Existing community removals and manual blocks still apply while voting is off.
+
+The toolbar shows the current setting to every visitor. If `communityIndexList` omits `moderation`, voting defaults to on. If it omits `canSetModeration`, the status is read-only. A directory with voting disabled requires a node that recognizes the setting.
+
+The owner needs the directory signing key on the local node. No linked xID is required to change the setting. After confirmation, the directory sends `communityIndexSetModeration` with the new `enabled` value and the previous `expected` value. If the setting has changed elsewhere, review the refreshed status before trying again.
+
+After signing, the directory calls `sitePublish` for `content.json` with `sign` set to `false`. If publication cannot be confirmed, the owner sees a local save notice. Publish the signed root again when peers are available. Other peers may still show the previous setting until they receive the update.
+
 ## One-time migration
 
 1. Upgrade participating nodes to an EpixNet release with `communityIndexList`, `communityIndexPut` and `communityIndexVote`. An older node cannot serve this directory.

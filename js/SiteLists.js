@@ -45,6 +45,10 @@
       this.removals = [];
       this.policy_unavailable = false;
       this.index_unavailable = false;
+      this.moderation = true;
+      this.canSetModeration = false;
+      this.moderationPrompt = null;
+      this.moderationSave = null;
       this.need_update = false;
       this.updating = false;
       this.update_timer = null;
@@ -62,6 +66,7 @@
       this.handleSiteAddClick = this.handleSiteAddClick.bind(this);
       this.handlePolicyRetry = this.handlePolicyRetry.bind(this);
       this.handleMoreSearch = this.handleMoreSearch.bind(this);
+      this.handleModerationClick = this.handleModerationClick.bind(this);
       this.setFilterCategory = this.setFilterCategory.bind(this);
       this.getVisibleSiteLists = this.getVisibleSiteLists.bind(this);
       this.update = this.update.bind(this);
@@ -124,11 +129,19 @@
 
     pause() {
       this.paused = true;
+      this.moderationSave = null;
       this.cancelUpdate();
       this.hideListings();
     }
 
+    resetModerationControls() {
+      this.canSetModeration = false;
+      this.moderationPrompt = null;
+      window.visible_menu?.hide();
+    }
+
     hideListings() {
+      this.resetModerationControls();
       this.index_unavailable = true;
       this.policy_unavailable = true;
       this.rows = [];
@@ -182,6 +195,11 @@
     }
 
     applyResults(results) {
+      const moderation = results.moderation !== false;
+      const canSet = results.canSetModeration === true;
+      if (this.moderation !== moderation || this.canSetModeration !== canSet) this.resetModerationControls();
+      this.moderation = moderation;
+      this.canSetModeration = canSet;
       // Keep a stable card per verified contributor and address key.
       var rows = [];
       var seen_uri = {};
@@ -472,6 +490,72 @@
       return this.site_lists.filter(list => !list.isHidden() && list.sites.length);
     }
 
+    get votingEnabled() {
+      return this.moderation && !this.paused && !this.index_unavailable && !this.policy_unavailable &&
+        Page.site_info?.content?.settings?.communityIndex?.moderation !== false;
+    }
+
+    handleModerationClick() {
+      if (!this.canSetModeration || this.moderationSave) return false;
+      const expected = this.moderation;
+      const prompt = this.moderationPrompt = {};
+      const message = expected
+        ? _("Turn off community voting for this directory? Nobody can cast new keep or removal votes. Previous removals stay blocked. Listings, stars, ratings and feedback still work.")
+        : _("Turn on community voting for this directory? Each verified xID can vote to keep or remove a listing. Previous removals stay blocked.");
+      const action = expected ? _("Turn off voting") : _("Turn on voting");
+      Page.cmd("wrapperConfirm", [message, [action, _("Cancel")]], answer => {
+        if (this.moderationPrompt !== prompt) return;
+        this.moderationPrompt = null;
+        if (answer === 1 || answer === true) this.saveModeration(expected);
+      });
+      return false;
+    }
+
+    // The node checks the local signing key and the expected signed value.
+    // Publishing distributes the already signed root, even without an xID.
+    async saveModeration(expected) {
+      if (!this.canSetModeration || this.moderationSave || this.moderation !== expected) return;
+      const task = this.moderationSave = {};
+      const enabled = !expected;
+      Page.projector.scheduleRender();
+      const saved = await RemovalPolicy.request("communityIndexSetModeration", {enabled, expected}).catch(() => null);
+      if (this.moderationSave !== task) return;
+      let notification = ["error", _("Could not confirm the voting change. Check the refreshed directory and try again.")];
+      if (saved === "ok") {
+        this.cancelUpdate();
+        this.moderation = enabled;
+        window.visible_menu?.hide();
+        Page.projector.scheduleRender();
+      }
+      Page.reloadSiteInfo();
+      this.scheduleUpdate();
+      if (saved === "ok") {
+        const published = await RemovalPolicy.request("sitePublish", {inner_path: "content.json", sign: false}).catch(() => null);
+        if (this.moderationSave !== task) return;
+        notification = published === "ok"
+          ? ["done", enabled ? _("Community voting turned on.") : _("Community voting turned off.")]
+          : ["info", _("Voting setting saved locally. Publication was not confirmed. Publish this directory again when peers are online.")];
+      }
+      this.moderationSave = null;
+      Page.projector.scheduleRender();
+      Page.cmd("wrapperNotification", notification);
+    }
+
+    renderModeration() {
+      const label = this.moderation ? _("Community voting on") : _("Community voting off");
+      const classes = {off: !this.moderation};
+      if (!this.canSetModeration) {
+        return h("span.voting-state", {classes, role: "status", title: this.moderation
+          ? _("Open a listing menu to vote.") : _("New votes are disabled. Previous removals stay blocked.")}, label);
+      }
+      return h("button.voting-state", {
+        classes, type: "button", role: "switch", onclick: this.handleModerationClick,
+        "aria-label": _("Community voting"), "aria-checked": String(this.moderation),
+        title: this.moderation ? _("Turn off voting") : _("Turn on voting"),
+        disabled: !!this.moderationSave
+      }, this.moderationSave ? _("Saving voting setting…") : label);
+    }
+
     renderToolbar(visible) {
       var count;
       if (visible && visible.length) {
@@ -484,6 +568,7 @@
       return h("div.toolbar", [
         h("a.toolbar-submit.button.button-small", {href: "#Submit", onclick: this.handleSiteAddClick, classes: {active: this.state === "siteadd"}}, _("+ Submit a xite")),
         count ? h("span.browse-count", {role: "status"}, count) : null,
+        this.renderModeration(),
         h("div.toolbar-right", [
           h("button.toolbar-filter", {
             type: "button", onclick: this.handleFiltersClick, "aria-expanded": String(this.menu_filters.visible)

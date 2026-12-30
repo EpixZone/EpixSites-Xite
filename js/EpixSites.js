@@ -329,6 +329,7 @@
         JSON.stringify(site_info.content.settings?.communityIndex) !==
         JSON.stringify(this.site_info.content.settings?.communityIndex);
       this.site_info = site_info;
+      if (indexChanged) this.site_lists.resetModerationControls();
       if (identityChanged) {
         this.user.setAuthAddress(site_info.auth_address);
         this.form_edit = null;

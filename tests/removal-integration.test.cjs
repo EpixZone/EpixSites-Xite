@@ -719,3 +719,171 @@ test('an alias uses its current canonical publisher for claiming and applying ow
   assert.equal(h.lists.rows[0].title, 'SECRET TITLE');
   assert.equal(h.lists.rows[0].claimed_by, undefined);
 });
+
+test('voting defaults on, while the owner switch requires explicit native authorization', () => {
+  const h = harness();
+  const {Page, CommunityIndex} = h.context;
+  const reply = directory([row(A, 1, {canSetModeration: true, moderation: false})]);
+  Page.site_info.settings = {own: true};
+  h.lists.applyResults(CommunityIndex.project(reply));
+  assert.equal(h.lists.votingEnabled, true);
+  const status = h.lists.renderModeration();
+  assert.equal(status.tag, 'span.voting-state');
+  assert.match(JSON.stringify(status), /Community voting on/);
+  h.lists.handleModerationClick();
+  assert.equal(h.calls.length, 0);
+  for (const invalid of [{moderation: 'false'}, {moderation: null}, {canSetModeration: 1}, {canSetModeration: 'true'}]) {
+    assert.equal(CommunityIndex.validate({...reply, ...invalid}), false);
+  }
+  Page.site_info.content.settings.communityIndex = {...communityIndex, moderation: false};
+  assert.equal(CommunityIndex.validate(reply), false, 'an older node cannot override a signed pause');
+  assert.equal(h.lists.votingEnabled, false);
+});
+
+test('disabled voting hides ballots and preserves removals, ratings, stars, feedback and submissions', () => {
+  const h = harness();
+  const {Page, CommunityIndex, User, Site, SiteRemoval} = h.context;
+  Page.user = new User();
+  h.lists.scheduleUpdate = () => {};
+  Page.site_info.content.settings.communityIndex = {...communityIndex, moderation: false};
+  const counts = {
+    [key(A)]: {remove: 12, total: 16, removed: true},
+    [key(B)]: {remove: 3, total: 4, removed: false, own: 'keep'}
+  };
+  const results = CommunityIndex.project({...directory([row(), row(B)], counts, [
+    entry(B, 'me.epix', 'star', {starred: true}),
+    entry(B, 'me.epix', 'rating', {label: 'm'}),
+    entry(B, 'me.epix', 'feedback', {reason: 'dead'})
+  ]), moderation: false});
+  h.lists.applyResults(results);
+  Page.user.applyDirectory(results);
+  assert.equal(h.lists.rows.length, 1);
+  assert.equal(h.lists.rows[0].address, B);
+  assert.equal(h.lists.rows[0].ballot, null);
+  assert.equal(SiteRemoval.check(A).status, 'removed');
+  assert.equal(h.lists.flagged_count, 1);
+  assert.match(JSON.stringify(h.lists.renderModeration()), /Community voting off/);
+  const site = new Site(h.lists.rows[0]);
+  site.show_evidence = true;
+  const evidence = JSON.stringify(site.render());
+  assert.doesNotMatch(evidence, /to remove|to keep|Listing votes|Vote, report|Reported by the community|more votes/);
+  assert.match(evidence, /Listing feedback/);
+  assert.match(evidence, /Dead or broken/);
+  assert.equal(Page.user.my_ratings[site.getUri()], 'm');
+  assert.equal(Page.user.starred[site.getUri()], true);
+  site.handleActionsClick({currentTarget: {}});
+  const options = site.menu_actions.items.map(item => item.label);
+  assert.ok(options.includes('Spam or duplicate'));
+  assert.ok(options.includes('✓ Dead or broken'));
+  assert.ok(!options.some(label => typeof label !== 'string' || /Vote to keep|Remove for/.test(label)));
+  site.submitVote('keep');
+  Page.user.vote(B, 'abuse', result => assert.equal(result, null));
+  assert.equal(h.calls.length, 0);
+  for (const [slot, value] of [['listing', {title: 'Books'}], ['listing', null],
+    ['star', null], ['feedback', {reason: 'spam'}], ['rating', {label: 'g'}]]) {
+    Page.user.put(B, slot, value, result => assert.equal(result, 'ok'));
+    assert.deepEqual({...h.calls.at(-1).params}, {address: B, slot, value});
+  }
+  Page.site_info.content.settings.communityIndex = communityIndex;
+  h.lists.applyResults(CommunityIndex.project(directory([row(A), row(B)], {[key(B)]: counts[key(B)]})));
+  assert.equal(SiteRemoval.check(A).status, 'removed');
+  assert.equal(h.lists.flagged_count, 2);
+});
+
+test('a remote pause closes open menus and blocks late confirmations and writes', () => {
+  const h = harness();
+  const {Page, User, Site, CommunityIndex} = h.context;
+  Page.user = new User();
+  h.apply([row()]);
+  const site = new Site(h.lists.rows[0]);
+  let confirm, sign, closed;
+  Page.cmd = (command, args, cb) => {
+    assert.equal(command, 'wrapperConfirm');
+    confirm = cb;
+  };
+  site.submitVote('keep');
+  h.policy.guard = (address, cb) => { sign = () => cb({status: 'allowed', canonicalAddress: address}); };
+  let result;
+  Page.user.vote(A, 'abuse', value => { result = value; });
+  h.context.visible_menu = {hide() { closed = true; }};
+  h.lists.applyResults(CommunityIndex.project({...directory([row()]), moderation: false}));
+  assert.equal(closed, true);
+  confirm(1);
+  sign();
+  assert.equal(result.cancelled, true);
+});
+
+function ownerHarness(options = {}) {
+  const h = harness();
+  const {Page, CommunityIndex} = h.context;
+  const policy = new PolicyClient(() => Page);
+  h.policy.request = policy.request.bind(policy);
+  Object.assign(Page.site_info, {cert_user_id: null, auth_address: null, xid_directory: null});
+  const enabled = options.enabled ?? true;
+  Page.site_info.content.settings.communityIndex = {...communityIndex, moderation: enabled};
+  h.lists.applyResults(CommunityIndex.project({...directory([row()]), moderation: enabled, canSetModeration: true}));
+  Page.cmd = (command, params, cb) => {
+    h.calls.push({command, params, cb});
+    if (command === 'communityIndexSetModeration' && !options.delay) cb(options.saved || 'ok');
+    if (command === 'sitePublish') cb(options.publish || 'ok');
+  };
+  h.lists.scheduleUpdate = () => { h.scheduled = true; };
+  Page.reloadSiteInfo = () => { h.reloaded = true; };
+  return h;
+}
+
+test('an owner without an xID can sign either change and publish the same root without re-signing', async () => {
+  for (const enabled of [true, false]) {
+    const h = ownerHarness({enabled});
+    const toggle = h.lists.renderModeration();
+    assert.equal(toggle.tag, 'button.voting-state');
+    assert.equal(toggle.args[0].role, 'switch');
+    assert.equal(toggle.args[0]['aria-checked'], String(enabled));
+    toggle.args[0].onclick();
+    assert.match(h.calls[0].params[0], /Previous removals stay blocked/);
+    h.calls[0].cb(1);
+    await tick();
+    assert.deepEqual(h.calls.map(c => c.command),
+      ['wrapperConfirm', 'communityIndexSetModeration', 'sitePublish', 'wrapperNotification']);
+    assert.deepEqual({...h.calls[1].params}, {enabled: !enabled, expected: enabled});
+    assert.deepEqual({...h.calls[2].params}, {inner_path: 'content.json', sign: false});
+    assert.equal(h.calls[3].params[0], 'done');
+    assert.equal(h.lists.moderation, !enabled);
+    assert.ok(h.scheduled && h.reloaded);
+  }
+});
+
+test('unpublished signed settings stay local and a failed or out-of-date signature never publishes', async () => {
+  const h = ownerHarness({publish: {error: 'no peers'}});
+  await h.lists.saveModeration(true);
+  assert.equal(h.lists.moderation, false);
+  assert.match(h.calls.at(-1).params[1], /saved locally/);
+  const denied = ownerHarness({saved: {error: 'expected value changed'}});
+  await denied.lists.saveModeration(false);
+  assert.equal(denied.calls.length, 0);
+  await denied.lists.saveModeration(true);
+  assert.equal(denied.lists.moderation, true);
+  assert.deepEqual(denied.calls.map(c => c.command), ['communityIndexSetModeration', 'wrapperNotification']);
+  assert.equal(denied.calls.at(-1).params[0], 'error');
+  assert.ok(denied.scheduled && denied.reloaded);
+});
+
+test('the switch ignores rejected, repeated, stale and disconnected operations', async () => {
+  const h = ownerHarness({delay: true});
+  h.lists.handleModerationClick();
+  h.calls[0].cb(2);
+  h.calls[0].cb(1);
+  h.lists.handleModerationClick();
+  h.lists.handleModerationClick();
+  h.calls[1].cb(1);
+  assert.equal(h.calls.length, 3);
+  h.calls[2].cb(1);
+  assert.equal(h.lists.renderModeration().args[0].disabled, true);
+  h.lists.handleModerationClick();
+  assert.equal(h.calls.length, 4);
+  h.lists.pause();
+  h.calls[3].cb('ok');
+  await tick();
+  assert.equal(h.calls.length, 4);
+  assert.equal(h.lists.canSetModeration, false);
+});

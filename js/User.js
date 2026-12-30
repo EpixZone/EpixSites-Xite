@@ -92,7 +92,8 @@
       const done = typeof cb === "function" ? cb : () => {};
       const voter = this.getUserDirectory();
       const signer = Page.site_info?.auth_address;
-      const active = () => voter && voter === this.getUserDirectory() &&
+      const active = () => (command !== "communityIndexVote" || Page.site_lists.votingEnabled) &&
+        voter && voter === this.getUserDirectory() &&
         signer === Page.site_info?.auth_address && Page.site_info.cert_user_id;
       if (!active()) return done({error: "Select an xID."});
       const submit = accepted => {
@@ -121,7 +122,7 @@
     }
 
     vote(address, reason, cb) {
-      if (!CommunityIndex.voteReasons.includes(reason)) return cb(null);
+      if (!Page.site_lists.votingEnabled || !CommunityIndex.voteReasons.includes(reason)) return cb(null);
       this.write(address, "communityIndexVote", {reason}, cb);
     }
 

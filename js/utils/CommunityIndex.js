@@ -19,9 +19,13 @@
     };
   }
 
+  const optionalBoolean = value => value === undefined || typeof value === "boolean";
+
   function validate(reply) {
     const policy = Page.site_info?.content?.settings?.communityIndex;
     if (policy?.version !== 1 || reply?.version !== 1 || !Array.isArray(reply.entries) || !object(reply.counts) ||
+        !optionalBoolean(reply.moderation) || !optionalBoolean(reply.canSetModeration) ||
+        !optionalBoolean(policy.moderation) || (policy.moderation === false && reply.moderation !== false) ||
         !Number.isSafeInteger(reply.minimum) || reply.minimum < 1 || reply.minimum !== policy.minimum ||
         !Number.isSafeInteger(reply.percent) || reply.percent !== policy.percent ||
         reply.percent < 51 || reply.percent > 100) return false;
@@ -42,6 +46,7 @@
   // address always keeps the same votes across edits and resubmissions.
   function project(reply) {
     if (!validate(reply)) throw new Error("Invalid community index");
+    const moderation = reply.moderation !== false;
     SiteRemoval.remember(reply.counts);
     const entries = reply.entries.filter(entry =>
       validEntry(entry) && !reply.counts[entry.key]?.removed && SiteRemoval.check(entry.address).status === "allowed");
@@ -60,7 +65,7 @@
       const date = Number.isSafeInteger(value.date_added) && value.date_added > 0
         ? value.date_added : Math.floor(clock / 1000);
       listings.set(key, {...fields, address, directory: xid, site_id: key, clock, date_added: date,
-        ballot: reply.counts[key] || {remove: 0, total: 0}});
+        ballot: moderation ? reply.counts[key] || {remove: 0, total: 0} : null});
     }
     for (const {xid, key, value, slot} of entries) {
       const row = listings.get(key);
@@ -74,7 +79,8 @@
         feedback.push({...target, author: xid, reason: value.reason});
       }
     }
-    return {sites: [...listings.values()], claims, stars, ratings, feedback};
+    return {sites: [...listings.values()], claims, stars, ratings, feedback,
+      moderation, canSetModeration: reply.canSetModeration === true};
   }
 
   window.CommunityIndex = {project, validate, voteReasons};

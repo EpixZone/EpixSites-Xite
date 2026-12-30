@@ -155,7 +155,6 @@
       var decision = SiteRemoval.check(this.row.address);
       if (decision.status !== "allowed") { SiteRemoval.notify(decision); return false; }
       var uri = this.getUri();
-      const own = this.row.ballot?.own;
       const feedback = Page.user.my_feedback?.[uri];
       this.menu_actions.items = [];
       if (!this.isMine()) {
@@ -170,17 +169,9 @@
         this.menu_actions.addItem("---", null);
       }
 
-      if (own) {
-        const choice = own === "keep" ? _("Keep listed") : Trust.reasonName(own);
-        this.menu_actions.addItem(() => h("span", _("Your vote: {choice}", {choice})), null);
-      } else {
-        for (const reason of CommunityIndex.voteReasons) {
-          const label = reason === "keep" ? _("Vote to keep") : _("Remove for {reason}", {reason: Trust.reasonName(reason)});
-          this.menu_actions.addItem(label, () => this.submitVote(reason));
-        }
-      }
+      if (Page.site_lists.votingEnabled) this.addVoteActions();
       if (!this.isMine()) {
-        this.menu_actions.addItem("---", null);
+        if (Page.site_lists.votingEnabled) this.menu_actions.addItem("---", null);
         for (const reason of ["dead", "spam"]) {
           const title = (feedback === reason ? "✓ " : "") + _(Trust.reasonName(reason));
           this.menu_actions.addItem(title, () => this.withCert(() => {
@@ -227,8 +218,23 @@
       }
     }
 
+    addVoteActions() {
+      const own = this.row.ballot?.own;
+      if (own) {
+        const choice = own === "keep" ? _("Keep listed") : Trust.reasonName(own);
+        this.menu_actions.addItem(() => h("span", _("Your vote: {choice}", {choice})), null);
+        return;
+      }
+      for (const reason of CommunityIndex.voteReasons) {
+        const label = reason === "keep" ? _("Vote to keep") : _("Remove for {reason}", {reason: Trust.reasonName(reason)});
+        this.menu_actions.addItem(label, () => this.submitVote(reason));
+      }
+    }
+
     submitVote(reason) {
+      if (!Page.site_lists.votingEnabled) return;
       this.withCert(() => {
+        if (!Page.site_lists.votingEnabled) return;
         const voter = Page.user.getUserDirectory();
         const address = this.row.address;
         const label = reason === "keep" ? _("Keep listed") : _("Remove for {reason}", {reason: Trust.reasonName(reason)});
@@ -236,7 +242,8 @@
         const prompt = _("{choice} as {voter}? Your vote is public and final. At least {minimum} votes to remove and {percent}% of all votes on this Xite remove it automatically.",
           {choice: label, voter, minimum: policy.minimum, percent: policy.percent});
         Page.cmd("wrapperConfirm", [prompt, [_("Submit vote"), _("Cancel")]], answer => {
-          if ((answer !== 1 && answer !== true) || voter !== Page.user.getUserDirectory()) return;
+          if ((answer !== 1 && answer !== true) || voter !== Page.user.getUserDirectory() ||
+              !Page.site_lists.votingEnabled) return;
           Page.user.vote(address, reason, result => {
             if (result?.cancelled || result?.notified) return;
             Page.cmd("wrapperNotification", result === "ok"
@@ -340,6 +347,7 @@
 
     renderEvidence(info) {
       if (!this.show_evidence || !info) return null;
+      const voting = Page.site_lists.votingEnabled;
       var votes = info.votes;
       var vote_rows = [["g", votes.g], ["m", votes.m], ["a", votes.a]];
       var max_w = Math.max(votes.g, votes.m, votes.a, 1);
@@ -353,11 +361,13 @@
               h("span.evidence-vote-num", "" + Math.round(vr[1] * 10) / 10)
             ]);
           }),
-          info.settled ? null : h("div.evidence-note", _("Not settled yet: needs more votes from established users."))
+          info.settled ? null : h("div.evidence-note", voting
+            ? _("Not settled yet: needs more votes from established users.")
+            : _("More content ratings from established users are needed."))
         ]),
-        h("div.evidence-section", [
-          h("div.evidence-title", _("Listing votes")),
-          h("div.evidence-note", _("{remove} to remove · {keep} to keep", {remove: info.remove, keep: info.keep})),
+        !voting && !info.evidence.feedback.length ? null : h("div.evidence-section", {key: "reports"}, [
+          h("div.evidence-title", voting ? _("Listing votes") : _("Listing feedback")),
+          voting ? h("div.evidence-note", _("{remove} to remove · {keep} to keep", {remove: info.remove, keep: info.keep})) : null,
           info.evidence.feedback.map(function(item, i) {
             return h("div.evidence-report", {key: "f" + i}, [
               h("span.evidence-reason", Trust.reasonName(item.reason)),
@@ -375,6 +385,7 @@
         return SiteRemoval.render(decision);
       }
       var uri = this.getUri();
+      const menuLabel = Page.site_lists.votingEnabled ? _("Vote, report, or edit") : _("Report or edit");
       var my_rating = Page.user.my_ratings[uri];
       var starred = Page.user.starred[uri];
       var untrusted_submitter = info ? info.submitter_w <= 0 : false;
@@ -421,8 +432,8 @@
             ]),
             h("span.actions-wrap", [
               h("button.actions", {type: "button", onclick: this.handleActionsClick,
-                "aria-expanded": String(this.menu_actions.visible), "aria-label": _("Vote, report, or edit"),
-                title: _("Vote, report, or edit")}, "⋯"),
+                "aria-expanded": String(this.menu_actions.visible), "aria-label": menuLabel,
+                title: menuLabel}, "⋯"),
               this.menu_actions.render(".actions-menu")
             ])
           ])

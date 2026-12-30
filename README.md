@@ -4,7 +4,11 @@ Search and discover Xites on [EpixNet](https://epixnet.io). The directory uses E
 
 ## Community moderation
 
-Open a listing's **⋯** menu to vote to keep it or to remove it for malware, abuse or a scam. Confirm before submitting. Each verified xID gets one public, final vote per Xite address.
+Community voting is on by default. Everyone can see its status in the toolbar. On the node with the directory's signing key, the owner can select **Community voting on** or **Community voting off** and confirm the change without an xID.
+
+Turning voting off hides the vote counts and stops new votes to keep or remove listings. Previous removals stay blocked. Submissions, edits, withdrawals, stars, ratings and feedback still work.
+
+When voting is on, open a listing's **⋯** menu to vote to keep it or to remove it for malware, abuse or a scam. Confirm before submitting. Each verified xID gets one public, final vote per Xite address.
 
 EpixNet removes a listing automatically once **at least 10 verified xIDs vote to remove it and at least 75% of votes cast on that address support removal**. For example, 12 remove and 4 keep qualify. 10 remove and 4 keep do not. Editor weights apply to classification and ranking only.
 
@@ -47,7 +51,8 @@ If saving fails, the form keeps the draft open. Retry with the same xID to updat
 
 The signed root manifest carries the index policy. It contains no user directory, listing feed or SQL schema. EpixNet stores and synchronizes the signed contributions separately.
 
-- `communityIndexList` returns verified entries and vote totals in one snapshot.
+- `communityIndexList` returns verified entries, vote totals, the voting setting and whether this node can change it.
+- `communityIndexSetModeration` signs a change to the voting setting. The directory then calls `sitePublish` to distribute the signed root.
 - `communityIndexPut` sets or withdraws an xID's `listing`, `claim`, `star`, `rating` or `feedback` for an address.
 - `communityIndexVote` records `keep`, `malware`, `abuse` or `scam`. Ballots have no free-text field.
 - A `community_index` event triggers a new read. The browser does not fall back to old user files or SQL when the node cannot verify the index.
