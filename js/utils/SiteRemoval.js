@@ -1,8 +1,8 @@
 (function() {
   "use strict";
 
-  // Only bounded fields leave this adapter. Raw catalogue rows and report
-  // notes must never become the view model for a removed entry.
+  // Only bounded fields leave this adapter. Raw catalogue rows and voter
+  // identities must never become the view model for a removed entry.
   var REASONS = {
     malware: "Malware", abuse: "Abuse or exploitation of a person",
     scam: "Scam or phishing", spam: "Spam or duplicate", dead: "Dead or broken",
@@ -40,6 +40,7 @@
     }
     var match = community[key(address)];
     if (match) return match;
+    if (Page.site_lists?.index_unavailable) return {status: "verification_unavailable"};
     return result && result.status === "allowed" ? {status: "allowed", canonicalAddress: result.canonicalAddress} : {
       status: "verification_unavailable", error: result && result.error === "unresolved_address" ? "unresolved_address" : "verification_unavailable"
     };
@@ -47,6 +48,7 @@
 
   function message(decision) {
     if (decision && decision.status === "removed") {
+      if (decision.source === "community") return _("Community members voted to remove this Xite.");
       return _("This Xite was removed. Reason: {reason}.", {reason: _(REASONS[decision.reasonCode] || REASONS.policy)});
     }
     if (decision && decision.error === "unresolved_address") {
@@ -75,18 +77,16 @@
     } catch (_) { cb({status: "verification_unavailable"}); }
   }
 
-  function remember(rows, trust) {
-    community = Object.create(null);
-    rows.forEach(function(row) {
-      var info = trust[row.uri];
-      if (!info || info.state !== "delisted") return;
-      var reasons = ((info.evidence && info.evidence.reports) || []).map(function(report) {
-        return report.reason;
-      });
-      var reason = ["malware", "abuse", "scam"].find(function(value) { return reasons.indexOf(value) !== -1; }) || "policy";
-      var record = safeRecord({removedKey: key(row.address), reasonCode: reason}, "community");
-      if (record) community[record.removedKey] = record;
-    });
+  // A native removal can outlive every listing at the address. Never
+  // rebuild this set from currently visible rows or from weighted ratings.
+  function remember(counts) {
+    const manual = new Set(Page.site_info?.content?.settings?.communityIndex?.blocked || []);
+    for (const [removedKey, tally] of Object.entries(counts)) {
+      // Manual reinstatements are governed by the versioned removal policy.
+      if (tally.removed !== true || manual.has(removedKey)) continue;
+      const record = safeRecord({removedKey, reasonCode: "policy"}, "community");
+      if (record) community[removedKey] = record;
+    }
   }
 
   function records() {
@@ -100,29 +100,17 @@
     return Object.keys(all).sort().map(function(value) { return all[value]; });
   }
 
-  function target(collection, record) {
-    if (record.deleted) return null;
-    if (collection === "sites") return record.address || "";
-    if (collection === "claims") return record.target_address || "";
-    var uri = collection === "stars" ? record.site_uri : record.target_dir + "_" + record.target_site_id;
-    var rows = Page.site_lists && Page.site_lists.rows || [];
-    var row = rows.find(function(value) { return value.uri === uri; });
-    // Unknown targets are not permission to publish. Withdrawal tombstones
-    // remain possible without resurrecting their old identifying fields.
-    return row ? row.address : "";
-  }
-
   function render(decision) {
     var record = safeRecord(decision, decision && decision.source);
     if (!record) return h("div.removal-unavailable", {role: "status"}, message(null));
     return h("article.removal-entry", {key: "removed-" + record.removedKey}, [
       h("h3", _("Removed Xite")),
       h("code.removal-key", record.removedKey),
-      h("p.removal-reason", _("Reason: {reason}", {reason: _(REASONS[record.reasonCode])})),
-      h("p.removal-source", record.source === "community" ? _("Delisted by community reports") : _("Removed by the adopted policy"))
+      record.source === "community" ? null : h("p.removal-reason", _("Reason: {reason}", {reason: _(REASONS[record.reasonCode])})),
+      h("p.removal-source", record.source === "community" ? _("Removed by community vote") : _("Removed by the adopted policy"))
     ]);
   }
 
   window.SiteRemoval = {clean: clean, key: key, check: check, guard: guard, message: message,
-    notify: notify, remember: remember, records: records, render: render, target: target};
+    notify: notify, remember: remember, records: records, render: render};
 })();

@@ -43,39 +43,25 @@
 
     handleSubmit() {
       if (this.form.submitting) return false;
-      if (!this.form.retryPublish && !this.form.validate()) return false;
+      if (!this.form.validate()) return false;
       if (!Page.site_info.cert_user_id) {
         Page.user.certSelect(() => {
           if (Page.site_lists.state === "siteadd") this.handleSubmit();
         });
         return false;
       }
-      if (this.form.retryPublish) {
-        this.form.save();
-        return false;
-      }
 
-      // A new site is a fresh signed record keyed by its site id, so a later
-      // edit or delete supersedes it. The node union-merges it into sites.json
-      // (never overwriting other submissions) and publishes. The declared
-      // rating is a REQUIRED, public claim: if the community later settles a
-      // stricter label, the listing shows as Mislabeled.
-      var date_added = Time.timestamp();
-      // Millisecond id: two same-second submissions must not share a key
-      // (same key = same keyed post_id = silent supersede).
-      var site_id = Date.now();
-      var fields = {
-        "site_id": site_id,
-        "date_added": date_added,
+      const address = this.parseAddress(this.form.data.address);
+      const fields = {
+        "date_added": Time.timestamp(),
         "category": parseInt(this.form.data["category"]),
         "language": this.form.data["language"],
         "title": this.form.data["title"],
         "description": this.form.data["description"],
-        "address": this.parseAddress(this.form.data["address"]),
         "rating": this.form.data["rating"],
         "tags": this.normalizeTags(this.form.data["tags"])
       };
-      this.form.save(done => Page.user.editRecord("sites", "site_" + site_id, fields, false, done), () => {
+      this.form.save(done => Page.user.put(address, "listing", fields, done), () => {
         this.form.reset();
         this.close();
         Page.setUrl("?Home");
@@ -86,15 +72,9 @@
 
     updateDb() {
       this.site_db = {};
-      Page.cmd("dbQuery", "SELECT site.*, json.directory AS directory FROM site LEFT JOIN json USING (json_id)", (res) => {
-        for (var i = 0; i < res.length; i++) {
-          var row = res[i];
-          var address = this.parseAddress(row.address);
-          if (address) {
-            this.site_db[address.toLowerCase()] = row;
-          }
-        }
-      });
+      for (const row of Page.site_lists.rows || []) {
+        this.site_db[row.address] = row;
+      }
     }
 
     shouldBeUniqueSite(value) {
@@ -114,12 +94,6 @@
       }
       var row = this.site_db[address.toLowerCase()];
       if (!row) return null;
-      var info = Page.site_lists.trust[row.directory + "_" + row.site_id];
-      if (info && info.state === "delisted") {
-        var reasons = {};
-        info.evidence.reports.forEach(function(r) { reasons[Trust.reasonName(r.reason)] = true; });
-        return _("This address was delisted for: {reasons}. It cannot be resubmitted.", {reasons: Object.keys(reasons).join(", ")});
-      }
       return _("This site is already listed as “{title}”", {title: row.title});
     }
 
@@ -134,7 +108,6 @@
     close() {
       if (this.form.submitting) return false;
       this.form.rulesRequest = null;
-      if (this.form.retryPublish) this.form.reset();
       Page.site_lists.state = null;
       Page.projector.scheduleRender();
       return false;
@@ -188,7 +161,7 @@
         h("div.form-siteadd-actions", [
           h("a.cancel.link", {href: "#Cancel", onclick: this.close}, _("Cancel")),
           h("a.button.button-submit", {href: "#Submit", onclick: this.handleSubmit, classes: {loading: this.form.submitting}},
-            this.form.retryPublish ? _("Retry publishing") : _("Submit listing"))
+            _("Submit listing"))
         ])
       ]);
     }

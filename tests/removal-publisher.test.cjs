@@ -207,3 +207,24 @@ test("a native directory can commit both address formats and reinstate a hybrid 
   assert.equal(row.action, "reinstate");
   assert.equal(row.revision, 2);
 });
+
+test("the signed index blocks all active legacy removals by digest only", t => {
+  const f = fixture(t);
+  f.init();
+  f.apply([remove(TARGET)]);
+  const content = f.content();
+  content.settings.communityIndex = {version: 1, minimum: 10, percent: 75, submissions: "xid"};
+  fs.writeFileSync(path.join(f.root, "content.json"), JSON.stringify(content));
+  const options = {now: NOW + 60};
+  const key = addr => Registry.targetKey(Publisher.DEFAULT_POLICY, "address", addr);
+  assert.throws(() => Publisher.verify(f.root, options), /blocked_keys_out_of_sync/);
+  assert.equal(Publisher.syncBlocks(f.root, options).sequence, 2);
+  assert.deepEqual(f.content().settings.communityIndex.blocked, [key(TARGET)]);
+  assert.equal(Publisher.verify(f.root, options).sequence, 2);
+  f.apply([remove(OTHER)]);
+  assert.deepEqual(f.content().settings.communityIndex.blocked, [key(OTHER), key(TARGET)].sort());
+  for (const address of [OTHER, TARGET]) assert.equal(JSON.stringify(f.content()).includes(address), false);
+  f.apply([reinstate(TARGET), reinstate(OTHER)]);
+  assert.equal(f.content().settings.communityIndex.blocked, undefined);
+  assert.equal(Publisher.verify(f.root, options).sequence, 4);
+});

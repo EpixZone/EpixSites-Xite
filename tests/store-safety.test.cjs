@@ -30,7 +30,7 @@ assert.equal(Page.local_storage.community_rules_version,undefined);
 Page.cmd = (_cmd, _params, cb) => cb(1);
 user.ensureCommunityRules(v => accepted=v);
 assert.equal(accepted,true);
-assert.equal(Page.local_storage.community_rules_version,'2026-09-16');
+assert.equal(Page.local_storage.community_rules_version,'2026-12-30');
 Page.cmd = () => {throw Error('Must not ask twice for the same version');};
 user.ensureCommunityRules(v => accepted=v);
 assert.equal(accepted,true);

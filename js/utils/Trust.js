@@ -1,8 +1,7 @@
 (function() {
 
-  // The deterministic trust pass. Pure function of the four query result sets
-  // plus the owner-signed constants in content.json settings.trust, so every
-  // client computes identical states from identical replicated data.
+  // Weights apply only to classification, stars and ranking feedback.
+  // Only verified community decisions can remove a listing.
   //
   // Phase 1 weights (no witness snapshot yet): editors carry editor_weight,
   // any paid name.epix directory carries member_weight, and everything else
@@ -15,14 +14,11 @@
     member_weight: 1,
     member_pattern: "\\.epix$",
     warn_net: 2,
-    delist_net: 5,
-    delist_min_reporters: 2,
     settle_weight: 3,
     adult_abs: 1.5,
     adult_frac: 0.35,
     mature_abs: 1,
-    mature_frac: 0.5,
-    sev: {"malware": 1, "abuse": 1, "scam": 1, "dead": 0, "spam": 0}
+    mature_frac: 0.5
   };
 
   var SEV_RANK = {"g": 0, "m": 1, "a": 2};
@@ -54,7 +50,6 @@
       for (var key in DEFAULTS) {
         conf[key] = trust[key] !== undefined ? trust[key] : DEFAULTS[key];
       }
-      if (!conf.sev) conf.sev = DEFAULTS.sev;
       return conf;
     }
 
@@ -106,12 +101,7 @@
       return REASONS;
     }
 
-    // rows:    site JOIN json JOIN site_stat rows (directory, cert_user_id, peers)
-    // ratings: site_rating JOIN json rows (target_dir, target_site_id, label, voter)
-    // reports: site_report JOIN json rows (kind, target_dir, target_site_id, reason, note, date_added, author)
-    // stars:   site_star JOIN json rows (site_uri, starrer)
-    // Returns {byUri: {uri: info}} with every state, score, and evidence list.
-    compute(rows, ratings, reports, stars) {
+    compute(rows, ratings, feedback, stars) {
       var conf = this.config();
       var byUri = {};
       var i, row, uri;
@@ -133,13 +123,12 @@
           votes: {g: 0, m: 0, a: 0, count: 0},
           star_count: 0,
           star_w: 0,
-          net: 0,
+          remove: row.ballot?.remove || 0,
+          keep: row.ballot ? row.ballot.total - row.ballot.remove : 0,
           dead_w: 0,
           spam_w: 0,
-          harmful_reporters: {},
-          vouch_w: 0,
           submitter_w: weightOf(row.directory),
-          evidence: {ratings: [], reports: [], vouches: []}
+          evidence: {ratings: [], feedback: []}
         };
         // The submitter's declared rating is their own classification vote.
         byUri[uri].votes[declared] += byUri[uri].submitter_w;
@@ -158,28 +147,13 @@
         vinfo.evidence.ratings.push({voter: vote.voter, label: vote.label, weight: vw});
       }
 
-      for (i = 0; i < reports.length; i++) {
-        var rep = reports[i];
-        uri = rep.target_dir + "_" + rep.target_site_id;
-        var rinfo = byUri[uri];
-        if (!rinfo) continue;
-        if (rep.author === rinfo.row.directory) continue;  // self-reports and self-vouches count nothing
-        var rw = weightOf(rep.author);
-        if (rep.kind === "vouch") {
-          rinfo.vouch_w += rw;
-          rinfo.evidence.vouches.push({author: rep.author, weight: rw, date_added: rep.date_added});
-        } else if (rep.kind === "report" && REASONS[rep.reason]) {
-          var sev = conf.sev[rep.reason] !== undefined ? conf.sev[rep.reason] : 0;
-          if (sev > 0) {
-            rinfo.net += rw * sev;
-            if (rw > 0) rinfo.harmful_reporters[rep.author] = true;
-          } else if (rep.reason === "dead") {
-            rinfo.dead_w += rw;
-          } else {
-            rinfo.spam_w += rw;
-          }
-          rinfo.evidence.reports.push({author: rep.author, reason: rep.reason, note: rep.note, weight: rw, date_added: rep.date_added});
-        }
+      for (const item of feedback) {
+        const listing = byUri[item.target_dir + "_" + item.target_site_id];
+        if (!listing || item.author === listing.row.directory) continue;
+        if (item.reason === "dead") listing.dead_w += weightOf(item.author);
+        else if (item.reason === "spam") listing.spam_w += weightOf(item.author);
+        else continue;
+        listing.evidence.feedback.push({author: item.author, reason: item.reason});
       }
 
       var star_seen = {};
@@ -188,8 +162,7 @@
         var sinfo = byUri[star.site_uri];
         if (!sinfo) continue;
         if (star.starrer === sinfo.row.directory) continue;
-        // One star per (starrer, listing): a crafted stars.json can hold many
-        // records with distinct keys but the same site_uri.
+        // Count a star at most once per voter and address.
         var star_key = star.starrer + "|" + star.site_uri;
         if (star_seen[star_key]) continue;
         star_seen[star_key] = true;
@@ -199,7 +172,7 @@
 
       for (uri in byUri) {
         var info = byUri[uri];
-        info.net -= info.vouch_w;
+        info.net = info.remove - info.keep;
 
         // Community label: safety-biased weighted thresholds over external
         // votes plus the submitter's declared vote.
@@ -216,11 +189,7 @@
         }
         info.settled = external_w >= conf.settle_weight;
 
-        var reporter_count = Object.keys(info.harmful_reporters).length;
-
-        if (info.net >= conf.delist_net && reporter_count >= conf.delist_min_reporters) {
-          info.state = "delisted";
-        } else if (info.net >= conf.warn_net) {
+        if (info.net >= conf.warn_net) {
           info.state = "warned";
         } else if (info.settled && SEV_RANK[info.effective] > SEV_RANK[info.declared]) {
           info.state = "mislabeled";
@@ -229,8 +198,7 @@
         } else {
           info.state = "unverified";
         }
-        info.reporter_count = reporter_count;
-        info.caution = info.net > 0 && info.state !== "warned" && info.state !== "delisted";
+        info.caution = info.net > 0 && info.state !== "warned";
         info.sandbox = info.submitter_w <= 0;
 
         // Display severity is always the worse of declared and settled labels.
@@ -240,9 +208,7 @@
           info.severity = info.declared;
         }
 
-        if (info.state === "delisted") {
-          info.rank_mult = 0;
-        } else if (info.state === "warned" || info.state === "mislabeled") {
+        if (info.state === "warned" || info.state === "mislabeled") {
           info.rank_mult = 0.25;
         } else if (info.state === "unverified") {
           info.rank_mult = info.sandbox ? 0.5 : 0.75;

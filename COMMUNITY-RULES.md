@@ -1,7 +1,7 @@
 # Epix Sites community rules
 
-Version: 2026-09-16. Contributors must accept this version before publishing
-new listings, ratings, public reports or vouches. Removing an existing record
+Version 2026-12-30 applies to listings, claims, ratings, feedback and votes.
+Contributors must agree before publishing. Removing an existing record
 remains possible without accepting new rules.
 
 Do not publish or link to child sexual exploitation, non-consensual intimate
@@ -10,16 +10,20 @@ or material you do not have permission to share. Follow applicable law and
 respect other people's rights. Moderators may remove abusive listings.
 
 Listings and reports are public signed records. Copies may remain on other
-peers after a record is edited or removed. Do not put sensitive personal
-information into public reports. Blocking a contributor hides their listings
-on this device; it does not erase their records from the network. The Filters
+peers after a record is edited or removed. Do not include sensitive personal
+information in public records. Blocking a contributor hides their listings
+on this device. Other peers retain their records. The Filters
 menu lets you unblock contributors.
 
 In the Flagged view, removed listings show only a removal key, a reason and
 the decision source. Listings with open reports keep their evidence. Listings
 from blocked contributors stay hidden there too.
 
-Epix Sites is run by its community. Reports and votes from xID holders set a
-listing's status, anyone can block a contributor on their own device, and
-removals go through the signed removal registry described in
-[docs/removals.md](docs/removals.md).
+Each verified xID can vote once on a Xite address. Votes are public and
+final. You can vote to keep a listing or to remove it for malware, abuse or
+a scam. EpixNet removes a listing when at least 10 xIDs vote for removal
+and those votes represent at least 75% of all votes on that address.
+Marking spam or a dead link affects ranking only.
+
+The index blocks resubmission of removed addresses. This does not remove
+the Xite from the network. See [how moderation works](docs/removals.md).

@@ -23,3 +23,19 @@ test("source manifest pins a complete snapshot and loads policy scripts before a
   assert.ok(scripts.findIndex(script => /utils\/(Site|Post)Removal\.js$/.test(script)) > client);
   assert.ok(manifest.order_policy.prefetch.includes("removals.json"));
 });
+
+test("the release excludes old indexes, per-user metadata and source fixtures", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "content.json")));
+  const ignored = new RegExp("^(?:" + manifest.ignore + ")");
+  const published = Object.keys(manifest.files);
+  for (const file of ["data/users/content.json", "data/users/alice.epix/sites.json",
+    "data/users/alice.epix/claims.json", "data-default/users/content-default.json", "dbschema.json",
+    "tests/removal-publisher.test.cjs", "scripts/removals.cjs"]) {
+    assert.equal(ignored.test(file), true, file);
+    assert.equal(published.includes(file), false, file);
+  }
+  assert.equal(ignored.test("js/utils/CommunityIndex.js"), false);
+  assert.equal(manifest.order_policy.first_paint.includes("js/utils/CommunityIndex.js"), true);
+  assert.equal(manifest.order_policy.prefetch.includes("dbschema.json"), false);
+  assert.equal(Object.keys(manifest.includes).length, 0);
+});

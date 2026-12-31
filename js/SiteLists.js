@@ -44,6 +44,11 @@
       this.flagged_count = 0;
       this.removals = [];
       this.policy_unavailable = false;
+      this.index_unavailable = false;
+      this.moderation = true;
+      this.canSetModeration = false;
+      this.moderationPrompt = null;
+      this.moderationSave = null;
       this.need_update = false;
       this.updating = false;
       this.update_timer = null;
@@ -61,6 +66,7 @@
       this.handleSiteAddClick = this.handleSiteAddClick.bind(this);
       this.handlePolicyRetry = this.handlePolicyRetry.bind(this);
       this.handleMoreSearch = this.handleMoreSearch.bind(this);
+      this.handleModerationClick = this.handleModerationClick.bind(this);
       this.setFilterCategory = this.setFilterCategory.bind(this);
       this.getVisibleSiteLists = this.getVisibleSiteLists.bind(this);
       this.update = this.update.bind(this);
@@ -114,7 +120,8 @@
     cancelUpdate() {
       this.update_generation++;
       clearTimeout(this.update_timer);
-      clearTimeout(this.aliasTimer);
+      clearTimeout(this.readTimer);
+      Claim.cancelPending();
       this.update_timer = null;
       this.need_update = false;
       this.updating = false;
@@ -122,89 +129,78 @@
 
     pause() {
       this.paused = true;
-      this.directoryWatch?.unsubscribe();
-      this.directoryWatch = null;
+      this.moderationSave = null;
       this.cancelUpdate();
-      Claim.cancelPending();
+      this.hideListings();
     }
 
-    // Keep one watch for the directory, shared by search and every tab.
-    // Reports, stars and claims can change even if the listing rows do not.
+    resetModerationControls() {
+      this.canSetModeration = false;
+      this.moderationPrompt = null;
+      window.visible_menu?.hide();
+    }
+
+    hideListings() {
+      this.resetModerationControls();
+      this.index_unavailable = true;
+      this.policy_unavailable = true;
+      this.rows = [];
+      this.claims = {};
+      this.trust = {};
+      this.num_total = 0;
+      this.site_add.site_db = {};
+      Page.user.applyDirectory({});
+      this.distribute();
+      Page.projector.scheduleRender();
+    }
+
+    // Listings, claims, votes and personal actions must come from a
+    // single native read. Never query a legacy database on failure.
     update() {
       if (this.paused) return;
       this.cancelUpdate();
       this.updating = true;
-      if (this.directoryWatch) return this.directoryWatch.refresh();
-      this.directoryWatch = Page.watchDbQuery(
-        "SELECT site.*, json.directory AS directory, json.cert_user_id AS cert_user_id, site_stat.peers AS peers " +
-        "FROM site LEFT JOIN json USING (json_id) " +
-        "LEFT JOIN site_stat ON (site_stat.site_uri = json.directory || '_' || site.site_id)",
-        (sites, isCurrent) => this.loadDirectory(sites, isCurrent),
-        {distinct: false, onError: () => {
-          Claim.cancelPending();
-          this.retryUpdate();
-        }}
-      );
-    }
-
-    retryUpdate() {
-      // Never replace verified results with incomplete votes or claims.
-      this.cancelUpdate();
-      this.retry_delay = Math.min(30000, (this.retry_delay || 500) * 2);
-      this.update_timer = setTimeout(this.update, this.retry_delay);
-      Page.projector.scheduleRender();
-    }
-
-    async loadDirectory(sites, isCurrent) {
-      this.cancelUpdate();
-      this.updating = true;
       const generation = this.update_generation;
-      const current = () => isCurrent() && generation === this.update_generation;
-      this.logStart("Sites");
-      // Each batch must pass verification as a whole. Do not render separate
-      // watches as they arrive or mix a new listing with an older claim.
-      const read = sql => new Promise(resolve => Page.cmd("dbQuery", sql, resolve));
-      const [ratings, reports, stars, claims] = await Promise.all([
-        read("SELECT site_rating.target_dir, site_rating.target_site_id, site_rating.label, json.directory AS voter " +
-          "FROM site_rating LEFT JOIN json USING (json_id)"),
-        read("SELECT site_report.kind, site_report.target_dir, site_report.target_site_id, site_report.reason, site_report.note, site_report.date_added, json.directory AS author " +
-          "FROM site_report LEFT JOIN json USING (json_id)"),
-        read("SELECT site_star.site_uri, json.directory AS starrer " +
-          "FROM site_star LEFT JOIN json USING (json_id)"),
-        // The record's directory binds the signature to the claiming identity.
-        read("SELECT site_claim.*, json.directory AS claimant_dir " +
-          "FROM site_claim LEFT JOIN json USING (json_id)")
-      ]);
-      if (!current()) return;
-      const results = {sites, ratings, reports, stars, claims};
-      if (!Object.values(results).every(Array.isArray)) return this.retryUpdate();
-      await new Promise(resolve => Claim.verifyAll(claims, resolve));
-      if (!current()) return;
-      this.retry_delay = 0;
-      const addresses = sites.map(row => row.address);
-      const refreshNames = async () => {
+      const current = () => generation === this.update_generation;
+      const failed = () => {
         if (!current()) return;
-        let delay;
-        if (window.RemovalPolicy) {
-          delay = await RemovalPolicy.prepare(addresses).catch(() => 0);
-          if (!current()) return;
-        }
-        this.updating = false;
-        Page.user.applyDirectory(results);
-        this.applyResults(results);
-        if (this.need_update) this.scheduleUpdate();
-        if (delay) this.aliasTimer = setTimeout(refreshNames, delay);
+        this.cancelUpdate();
+        this.loaded = true;
+        this.hideListings();
+        this.retry_delay = Math.min(30000, (this.retry_delay || 500) * 2);
+        this.update_timer = setTimeout(this.update, this.retry_delay);
       };
-      // Resolving many slow aliases can exceed the database watch timeout.
-      // The generation check also covers a later alias retry or reconnect.
-      refreshNames().catch(() => {
-        if (current()) this.retryUpdate();
+      this.readTimer = setTimeout(failed, 60000);
+      this.logStart("Sites");
+      Page.cmd("communityIndexList", {}, reply => {
+        if (current()) this.loadDirectory(reply, current).catch(failed);
       });
     }
 
+    async loadDirectory(reply, current) {
+      await RemovalPolicy.ready();
+      if (!current()) return;
+      if (this.need_update) return this.update();
+      this.index_unavailable = false;
+      const results = CommunityIndex.project(reply);
+      await new Promise(resolve => Claim.verifyAll(results.claims, resolve));
+      if (!current()) return;
+      if (this.need_update) return this.update();
+      clearTimeout(this.readTimer);
+      this.updating = false;
+      this.retry_delay = 0;
+      Page.user.applyDirectory(results);
+      this.applyResults(results);
+      this.site_add.updateDb();
+    }
+
     applyResults(results) {
-      // Dedup by uri: identity everywhere is directory_site_id, and a crafted
-      // sites.json can fold two live rows onto one uri.
+      const moderation = results.moderation !== false;
+      const canSet = results.canSetModeration === true;
+      if (this.moderation !== moderation || this.canSetModeration !== canSet) this.resetModerationControls();
+      this.moderation = moderation;
+      this.canSetModeration = canSet;
+      // Keep a stable card per verified contributor and address key.
       var rows = [];
       var seen_uri = {};
       var raw = results.sites || [];
@@ -230,8 +226,7 @@
         row.date_sort = row.date_added > now + 120 ? 0 : row.date_added;
         rows.push(row);
       }
-      var trust = Trust.compute(rows, results.ratings || [], results.reports || [], results.stars || []);
-      SiteRemoval.remember(rows, trust);
+      var trust = Trust.compute(rows, results.ratings || [], results.feedback || [], results.stars || []);
       this.trust = {};
       this.policy_unavailable = SiteRemoval.check(Page.site_info && Page.site_info.address).status === "verification_unavailable";
       // The banner is about the policy itself. A listing that cannot be
@@ -495,6 +490,72 @@
       return this.site_lists.filter(list => !list.isHidden() && list.sites.length);
     }
 
+    get votingEnabled() {
+      return this.moderation && !this.paused && !this.index_unavailable && !this.policy_unavailable &&
+        Page.site_info?.content?.settings?.communityIndex?.moderation !== false;
+    }
+
+    handleModerationClick() {
+      if (!this.canSetModeration || this.moderationSave) return false;
+      const expected = this.moderation;
+      const prompt = this.moderationPrompt = {};
+      const message = expected
+        ? _("Turn off community voting for this directory? Nobody can cast new keep or removal votes. Previous removals stay blocked. Listings, stars, ratings and feedback still work.")
+        : _("Turn on community voting for this directory? Each verified xID can vote to keep or remove a listing. Previous removals stay blocked.");
+      const action = expected ? _("Turn off voting") : _("Turn on voting");
+      Page.cmd("wrapperConfirm", [message, [action, _("Cancel")]], answer => {
+        if (this.moderationPrompt !== prompt) return;
+        this.moderationPrompt = null;
+        if (answer === 1 || answer === true) this.saveModeration(expected);
+      });
+      return false;
+    }
+
+    // The node checks the local signing key and the expected signed value.
+    // Publishing distributes the already signed root, even without an xID.
+    async saveModeration(expected) {
+      if (!this.canSetModeration || this.moderationSave || this.moderation !== expected) return;
+      const task = this.moderationSave = {};
+      const enabled = !expected;
+      Page.projector.scheduleRender();
+      const saved = await RemovalPolicy.request("communityIndexSetModeration", {enabled, expected}).catch(() => null);
+      if (this.moderationSave !== task) return;
+      let notification = ["error", _("Could not confirm the voting change. Check the refreshed directory and try again.")];
+      if (saved === "ok") {
+        this.cancelUpdate();
+        this.moderation = enabled;
+        window.visible_menu?.hide();
+        Page.projector.scheduleRender();
+      }
+      Page.reloadSiteInfo();
+      this.scheduleUpdate();
+      if (saved === "ok") {
+        const published = await RemovalPolicy.request("sitePublish", {inner_path: "content.json", sign: false}).catch(() => null);
+        if (this.moderationSave !== task) return;
+        notification = published === "ok"
+          ? ["done", enabled ? _("Community voting turned on.") : _("Community voting turned off.")]
+          : ["info", _("Voting setting saved locally. Publication was not confirmed. Publish this directory again when peers are online.")];
+      }
+      this.moderationSave = null;
+      Page.projector.scheduleRender();
+      Page.cmd("wrapperNotification", notification);
+    }
+
+    renderModeration() {
+      const label = this.moderation ? _("Community voting on") : _("Community voting off");
+      const classes = {off: !this.moderation};
+      if (!this.canSetModeration) {
+        return h("span.voting-state", {classes, role: "status", title: this.moderation
+          ? _("Open a listing menu to vote.") : _("New votes are disabled. Previous removals stay blocked.")}, label);
+      }
+      return h("button.voting-state", {
+        classes, type: "button", role: "switch", onclick: this.handleModerationClick,
+        "aria-label": _("Community voting"), "aria-checked": String(this.moderation),
+        title: this.moderation ? _("Turn off voting") : _("Turn on voting"),
+        disabled: !!this.moderationSave
+      }, this.moderationSave ? _("Saving voting setting…") : label);
+    }
+
     renderToolbar(visible) {
       var count;
       if (visible && visible.length) {
@@ -507,6 +568,7 @@
       return h("div.toolbar", [
         h("a.toolbar-submit.button.button-small", {href: "#Submit", onclick: this.handleSiteAddClick, classes: {active: this.state === "siteadd"}}, _("+ Submit a xite")),
         count ? h("span.browse-count", {role: "status"}, count) : null,
+        this.renderModeration(),
         h("div.toolbar-right", [
           h("button.toolbar-filter", {
             type: "button", onclick: this.handleFiltersClick, "aria-expanded": String(this.menu_filters.visible)
@@ -675,7 +737,9 @@
       if (this.policy_unavailable) {
         return h("div#SiteLists", props,
           h("div.removal-unavailable", {role: "status"}, [
-            _("Listings are hidden because the removal policy could not be verified."),
+            this.index_unavailable
+              ? _("Could not verify the community index. Check your connection and update EpixNet if needed.")
+              : _("Listings are hidden because the removal policy could not be verified."),
             h("button.button.button-small", {type: "button", onclick: this.handlePolicyRetry}, _("Retry verification"))
           ]),
           Page.head.active === "flagged" && this.removals.length ? this.renderFlagged() : null
